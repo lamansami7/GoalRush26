@@ -18,7 +18,7 @@ export function keeperSave(match, gk, dt) {
   const attackDir = gk.team === 'home' ? 1 : -1;
   const goalX = -attackDir * PITCH.halfL;
   const diff = match.diff;
-  const skill = gk.team === match.userTeam ? 0.84 : diff.keeper;
+  const skill = !match.demo && gk.team === match.userTeam ? 0.84 : diff.keeper;
 
   // only balls travelling at our goal
   const towardGoal = attackDir > 0 ? ball.vx < -1.5 : ball.vx > 1.5;

@@ -109,7 +109,7 @@ export class Game {
     this.bindUiEvents();
 
     // attract mode: a live match behind the menu
-    this.attractMatch = this.makeMatch({ club: this.settings.club, difficulty: 'pro', minutes: 6 });
+    this.attractMatch = this.makeMatch({ club: this.settings.club, difficulty: 'pro', minutes: 6, demo: true });
     this.world.attachMatch(this.attractMatch);
 
     this.showMenu();
@@ -123,7 +123,7 @@ export class Game {
   }
 
   // ------------------------------------------------------------- matches
-  makeMatch({ club, difficulty, length, minutes, homeClub, awayClub, userTeam = 'home' }) {
+  makeMatch({ club, difficulty, length, minutes, homeClub, awayClub, userTeam = 'home', demo = false }) {
     const userClub = clubById(club || this.settings.club);
     const away = homeClub && awayClub
       ? { homeClub, awayClub }
@@ -136,6 +136,7 @@ export class Game {
       minutes: minutes ?? lens.minutes,
       difficulty: difficulty || this.settings.difficulty,
       seed: Math.floor(Math.random() * 1e9),
+      demo,
     });
   }
 
@@ -159,7 +160,7 @@ export class Game {
 
     // keep the attract match fresh
     if (!this.attractMatch || this.attractMatch.state === 'fulltime') {
-      this.attractMatch = this.makeMatch({ club: this.settings.club, difficulty: 'pro', minutes: 6 });
+      this.attractMatch = this.makeMatch({ club: this.settings.club, difficulty: 'pro', minutes: 6, demo: true });
       this.world.attachMatch(this.attractMatch);
     }
 
@@ -508,6 +509,9 @@ export class Game {
       case 'bounce':
         if (data?.power > 3) this.audio.bounce(data.power);
         break;
+      case 'deflect':
+        this.audio.bounce(5);
+        break;
       case 'wall':
         this.audio.bounce(1.4);
         break;
@@ -612,7 +616,8 @@ export class Game {
     // points: win 9, draw 3, plus a goal bonus and a difficulty bonus
     const base = res.outcome === 'win' ? 9 : res.outcome === 'draw' ? 3 : 0;
     const goalBonus = res.userScore;
-    const diffBonus = res.difficulty === 'legendary' ? 3 : res.difficulty === 'pro' ? 1 : 0;
+    const diffBonus =
+      res.difficulty === 'legendary' ? 3 : res.difficulty === 'worldclass' ? 2 : res.difficulty === 'pro' ? 1 : 0;
     res.points = base + goalBonus + (base > 0 ? diffBonus : 0);
 
     const entry = store.addResult(res);

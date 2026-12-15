@@ -381,10 +381,21 @@ export function decideOnBall(match, p, dt, diff) {
 
   if (p.kickCd > 0) return null;
 
+  // --- game state shapes decisions ---
+  // Protecting a lead late: keep the ball, pass sideways, do not shoot from
+  // range and gift the counter. Chasing the game late: shoot from further
+  // out and commit to the attack. Early on, the score does not matter.
+  const mine = match.score[p.team];
+  const theirs = match.score[p.team === 'home' ? 'away' : 'home'];
+  const late = Number.isFinite(match.duration) && match.clock > match.duration * 0.72;
+  const protecting = late && mine > theirs;
+  const chasing = late && mine < theirs;
+  const shotRange = chasing ? diff.aiShotRange + 6 : protecting ? diff.aiShotRange - 6 : diff.aiShotRange;
+
   // --- shoot, if we are in range ---
   // Attackers should be hungry in the box: the old thresholds left them
   // passing sideways inside the six-yard box.
-  if (gd < diff.aiShotRange) {
+  if (gd < shotRange) {
     const shot = chooseShot(match, p, diff.accuracy);
     const clearLook = gd < 16 && pressure <= 1;
     const speculative = pressure === 0 && gd < diff.aiShotRange * 0.85;
@@ -408,8 +419,11 @@ export function decideOnBall(match, p, dt, diff) {
   if (pressure >= 2) {
     const pass = bestPass(match, p, 28);
     if (pass) return { type: 'pass', target: pass.player };
-    const shot = chooseShot(match, p, diff.accuracy * 0.6);
-    if (shot) return { type: 'shoot', shot };
+    // protecting a lead, a speculative shot is a clearance with extra steps
+    if (!protecting) {
+      const shot = chooseShot(match, p, diff.accuracy * 0.6);
+      if (shot) return { type: 'shoot', shot };
+    }
     return { type: 'clear' };
   }
 
@@ -427,6 +441,11 @@ export function decideOnBall(match, p, dt, diff) {
   if (pass) {
     const ahead = (pass.player.x - p.x) * dir;
     const openSpace = pass.score > 6;
+    // protecting a lead: any safe pass keeps the clock ticking, so take it
+    // even when it is not progressive
+    if (protecting && openSpace) {
+      return { type: 'pass', target: pass.player };
+    }
     // pass more often when it is progressive; otherwise carry
     if (ahead > 2 && (openSpace || match.rand() < 0.5 + diff.accuracy * 0.3)) {
       return { type: 'pass', target: pass.player };

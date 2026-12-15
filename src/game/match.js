@@ -49,6 +49,12 @@ export class Match {
 
     /** Training mode: no clock, opponents hold shape and do not press. */
     this.practice = !!cfg.practice;
+    /**
+     * Demo/attract mode: neither side gets the human player's advantages
+     * (pace bump, tackle and keeper skill), so the menu background match is
+     * a fair fight instead of a home rout.
+     */
+    this.demo = !!cfg.demo;
     this.minutes = cfg.minutes ?? 4;
     this.clock = 0;
     this.duration = this.practice ? Infinity : this.minutes * 60;
@@ -121,7 +127,7 @@ export class Match {
         label: slot.label,
         num: slot.num,
         name: homeSquad[i].name,
-        pace: homeSquad[i].pace * (this.userHome ? 1 : diff.speed),
+        pace: homeSquad[i].pace * (this.demo || this.userHome ? 1 : diff.speed),
         power: homeSquad[i].power,
         isUser: false,
         x: slot.x,
@@ -134,7 +140,7 @@ export class Match {
         label: slot.label,
         num: slot.num,
         name: awaySquad[i].name,
-        pace: awaySquad[i].pace * (this.userHome ? diff.speed : 1),
+        pace: awaySquad[i].pace * (this.demo || !this.userHome ? 1 : diff.speed),
         power: awaySquad[i].power,
         isUser: false,
         x: -slot.x,
@@ -143,9 +149,11 @@ export class Match {
       this.players.push(home, away);
     });
 
-    // user club gets a nice pace bump so it feels responsive
-    for (const p of this.players) {
-      if (p.team === this.userTeam) p.pace *= 1.015;
+    // user club gets a nice pace bump so it feels responsive (not in demo)
+    if (!this.demo) {
+      for (const p of this.players) {
+        if (p.team === this.userTeam) p.pace *= 1.015;
+      }
     }
     this.controlled = this.closestToBall(this.userTeam, true);
     if (this.controlled) this.controlled.isUser = this.controlled.team === this.userTeam;
@@ -926,6 +934,17 @@ export class Match {
     const power = clamp(this.input.actionPower ?? 0.75, 0.3, 1);
     const d = dist(p.x, p.z, goalX, 0);
 
+    // Accuracy costs: a full-power strike and a shot on the move are less
+    // precise than a placed effort standing still. The error is small enough
+    // that a well-timed shot still finds the corner, but sprinting into a
+    // 100% charge can drag it wide — which is why the finesse shot exists.
+    const moveErr = clamp(p.speed / PLAYER.sprintSpeed, 0, 1) * 0.55;
+    const powerErr = Math.max(0, power - 0.55) * 0.5;
+    const shotErr = moveErr + powerErr;
+    if (shotErr > 0.01) {
+      aimZ = clamp(aimZ + this.randRange(-shotErr, shotErr), -gw, gw);
+    }
+
     // A shot from far out needs more elevation to reach the goal;
     // a close-range shot is kept low and driven. A finesse shot is slower and
     // bends around the keeper rather than trying to beat him with pace.
@@ -1038,6 +1057,35 @@ export class Match {
       // flagged the moment he touches it
       if (this.checkOffsideReception(best)) return;
       if (this.offsideWindow && best.team !== this.offsideWindow.team) this.offsideWindow = null;
+
+      // First touch. A ball arriving faster than a player can cushion
+      // deflects off him instead of being magnetised into possession. This is
+      // what makes driven shots blockable by defenders (with a rebound to
+      // chase) instead of every ball in reach being instantly controlled.
+      // Keepers are exempt (their duel is resolved by keeperSave), and a
+      // ball already under someone's control is never deflected.
+      //
+      // A ball from a teammate (a pass) is almost always controlled — only
+      // the very fastest balls can break down. A ball from an opponent (a
+      // shot, a clearance) deflects more readily, which is what makes
+      // shooting into a crowd of defenders risky.
+      if (!best.isKeeper && !this.possessor && b.sinceKick > 0.2) {
+        const fromMate = b.lastTouch && b.lastTouch.team === best.team;
+        const threshold = fromMate ? 30 : 25;
+        const chance = fromMate
+          ? Math.min(0.1, Math.max(0, (b.speed - threshold) * 0.03))
+          : Math.min(0.32, Math.max(0, (b.speed - threshold) * 0.03));
+        if (b.speed > threshold && this.rand() < chance) {
+          b.vx *= 0.35;
+          b.vz *= 0.35;
+          b.vy *= 0.5;
+          b.spin = 0;
+          best.controlCd = 0.35;
+          best.flash = 0.5;
+          this.emit('deflect', { player: best, x: b.x, z: b.z });
+          return;
+        }
+      }
 
       if (best.isKeeper) {
         // a keeper catching a shot counts as a save; picking up a dead ball at
@@ -1195,7 +1243,8 @@ export class Match {
     }
     const d = dist(attacker.x, attacker.z, holder.x, holder.z);
     if (d > radius + 1.7) return false;
-    const diff = attacker.team === this.userTeam ? 0.78 : this.diff.aggression * 0.72;
+    const diff =
+      !this.demo && attacker.team === this.userTeam ? 0.78 : this.diff.aggression * 0.72;
     const success = this.rand() < chance * (0.55 + diff * 0.5) * (1 - holder.stamina * 0.2);
 
     // Was it a challenge or a foul? Coming through the back of a player is far
@@ -1383,6 +1432,10 @@ export class Match {
       p._sprint = false;
       return;
     }
+    // AI steering: speed up over distance, ease into the target. Passing a
+    // raw direction with arrival damping is what keeps players gliding into
+    // their marks instead of oscillating around them at full speed. (The
+    // user's stick is handled separately in controlUser — analog magnitude.)
     const urgency = d > 6 ? 1 : d / 6;
     p._moveX = (dx / d) * urgency;
     p._moveZ = (dz / d) * urgency;

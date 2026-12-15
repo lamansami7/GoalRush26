@@ -124,6 +124,18 @@ export const DIFFICULTY = {
     aiShotRange: 29,
     press: 1,
   },
+  worldclass: {
+    id: 'worldclass',
+    label: 'World Class',
+    blurb: 'Sharp, clinical, unforgiving',
+    speed: 1.0,
+    reaction: 0.15,
+    accuracy: 0.82,
+    aggression: 0.87,
+    keeper: 0.87,
+    aiShotRange: 32,
+    press: 1.12,
+  },
   legendary: {
     id: 'legendary',
     label: 'Legendary',

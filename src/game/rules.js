@@ -82,7 +82,7 @@ export function judgeTackleFoul(match, attacker, victim, opts = {}) {
   if (match.practice || !victim || victim.team === attacker.team) return { foul: false };
   const fromBehind = opts.fromBehind ?? 0;
   const recklessness = clamp(opts.recklessness ?? 0.5, 0, 1);
-  const aggro = attacker.team === match.userTeam ? 0.8 : match.diff.aggression;
+  const aggro = !match.demo && attacker.team === match.userTeam ? 0.8 : match.diff.aggression;
   let chance =
     (RULES.foulBase + fromBehind * RULES.foulFromBehind) * (0.65 + aggro * 0.55) * (0.45 + recklessness);
   if (victim.isKeeper) chance += 0.22;

@@ -137,6 +137,10 @@ export class Player {
     let tx = 0;
     let tz = 0;
     if (mag > 1e-4) {
+      // Analog speed: a stick pushed halfway runs at half top speed (the raw
+      // magnitude is kept when it is below 1), while magnitudes above 1 (AI
+      // steering) normalise to full speed. This is what lets the user walk
+      // with a gentle push without slowing the AI.
       tx = (dirX / Math.max(1, mag)) * cap;
       tz = (dirZ / Math.max(1, mag)) * cap;
     }
