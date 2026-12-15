@@ -226,10 +226,12 @@ export class Match {
       p._moveX = p._moveZ = 0;
       p._sprint = false;
     }
-    // the kicking team's striker stands over the ball
+    // the kicking team's striker stands over the ball, on his own side of
+    // the centre spot (the old code always used -1.6, so an away kickoff
+    // started with the ball 2.6m from its striker and no possessor)
     const striker = this.players.find((p) => p.team === team && p.role === 'ST' && !p.sentOff);
     if (striker) {
-      striker.x = -1.6;
+      striker.x = team === 'home' ? -1.6 : 1.6;
       striker.z = 0;
     }
     this.controlled = this.closestToBall(this.userTeam, true) || this.closestToBall(this.userTeam, false);
@@ -473,6 +475,7 @@ export class Match {
   deadBall(attackingTeam, reason) {
     const b = this.ball;
     b.frameHit = null;
+    this.offsideWindow = null;
     const defending = attackingTeam === 'home' ? 'away' : 'home';
     const gk = this.keeperOf(defending);
     this.state = 'outofplay';
@@ -1059,7 +1062,7 @@ export class Match {
           this.emit('save', { team: best.team, player: best, x: b.x, z: b.z });
         }
         this.possessor = best;
-        this.keepBall(best);
+        this.keepBall(best, dt);
         best.holdTimer = 0;
         return;
       }
@@ -1080,7 +1083,7 @@ export class Match {
       }
       this.possessor = best;
       best.controlCd = Math.max(best.controlCd, 0.12);
-      this.keepBall(best);
+      this.keepBall(best, dt);
       if (this.stats[best.team].passes > 0 && this._pendingPass && this._pendingPass.to === best) {
         this.stats[best.team].passesDone++;
         this._pendingPass = null;
@@ -1108,7 +1111,7 @@ export class Match {
     }
   }
 
-  keepBall(p) {
+  keepBall(p, dt = 1 / 60) {
     const b = this.ball;
     // dribbling: nudge the ball just ahead of the player's run
     const sp = Math.hypot(p.vx, p.vz);
@@ -1121,13 +1124,16 @@ export class Match {
       tx = p.x + Math.sin(p.facing) * 0.62;
       tz = p.z + Math.cos(p.facing) * 0.62;
     }
-    b.x += (tx - b.x) * 0.42;
-    b.z += (tz - b.z) * 0.42;
+    // frame-rate independent blend: the old fixed 0.42/0.016 assumed 60Hz,
+    // so dribbling felt different on 120Hz screens
+    const blend = 1 - Math.exp(-dt * 34);
+    b.x += (tx - b.x) * blend;
+    b.z += (tz - b.z) * blend;
     b.y = BALL.radius;
     b.vy = 0;
     b.vx = p.vx * 0.85;
     b.vz = p.vz * 0.85;
-    b.rollDist += sp * 0.016;
+    b.rollDist += sp * dt;
     b.spin = 0;
     b.lastTouch = p;
     p.holdTimer = p.isKeeper ? p.holdTimer : 0;

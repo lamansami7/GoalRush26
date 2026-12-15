@@ -428,7 +428,10 @@ export class Game {
 
   closeModal() {
     this.ui.hideModal();
-    this.paused = this.wasPaused === true ? this.paused && false : false;
+    // Restore the pause state from before the modal opened. The old code
+    // always unpaused here, so closing Settings from the pause menu left the
+    // game running behind a still-visible pause screen.
+    this.paused = this.wasPaused === true;
     this.lastTime = performance.now();
   }
 
@@ -635,6 +638,9 @@ export class Game {
     this.mode = 'result';
 
     setTimeout(() => {
+      // The user may have quit to the menu during the 800ms celebration beat;
+      // never pop the result screen over the menu.
+      if (this.mode !== 'result' || !this.match) return;
       this.ui.showResult(res, {
         rematch: () => {
           if (this.menuMode === 'league') {
@@ -783,13 +789,20 @@ export class Game {
     this.input.update();
     const acts = this.input.takeActions();
 
+    // First queued action wins (FIFO): the oldest intent is the one the
+    // player meant first. Taking the last one made a quick pass-then-shoot
+    // silently drop the pass.
     let action = null;
     let power = 0.7;
     for (const a of acts) {
-      if (typeof a === 'string') action = a;
-      else if (a.type === 'shoot') {
+      if (typeof a === 'string') {
+        action = a;
+        break;
+      }
+      if (a && a.type === 'shoot') {
         action = 'shoot';
         power = a.power;
+        break;
       }
     }
 

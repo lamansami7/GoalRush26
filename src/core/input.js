@@ -86,18 +86,28 @@ export class Input {
       this.keys.clear();
       this.charging = false;
       this.chargeValue = 0;
+      this.touchSprint = false;
+      this.stick.active = false;
+      this.stick.id = null;
+      this.stick.x = 0;
+      this.stick.z = 0;
     });
   }
 
   // ---------------------------------------------------------------- mouse
   _bindMouse() {
-    this.canvas.addEventListener('mousedown', (e) => {
+    this.canvas.addEventListener('pointerdown', (e) => {
       if (e.button === 0) this.startCharge();
       if (e.button === 2) this.pushAction('pass');
     });
-    window.addEventListener('mouseup', (e) => {
+    // Pointer capture means the release is delivered even if the pointer
+    // slides off the canvas; pointercancel covers interruptions (a call, a
+    // gesture, the OS stealing the pointer). The old mousedown/mouseup pair
+    // left the shot charging forever when the button was released off-target.
+    this.canvas.addEventListener('pointerup', (e) => {
       if (e.button === 0) this.releaseCharge();
     });
+    this.canvas.addEventListener('pointercancel', () => this.releaseCharge());
     this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
   }
 
@@ -120,26 +130,25 @@ export class Input {
     };
 
     const onStart = (e) => {
-      const touch = e.changedTouches[0];
-      this.stick.id = touch.identifier;
+      if (this.stick.active) return; // one stick, one finger
+      this.stick.id = e.pointerId;
       this.stick.active = true;
       const rect = zone.getBoundingClientRect();
       this.stick.ox = rect.left + rect.width / 2;
       this.stick.oy = rect.top + rect.height / 2;
-      setStick(touch.clientX - this.stick.ox, touch.clientY - this.stick.oy);
+      setStick(e.clientX - this.stick.ox, e.clientY - this.stick.oy);
+      try { zone.setPointerCapture(e.pointerId); } catch { /* already released */ }
       e.preventDefault();
     };
 
     const onMove = (e) => {
-      if (this.stick.id === null) return;
-      const touch = [...e.touches].find((x) => x.identifier === this.stick.id);
-      if (!touch) return;
-      setStick(touch.clientX - this.stick.ox, touch.clientY - this.stick.oy);
+      if (!this.stick.active || e.pointerId !== this.stick.id) return;
+      setStick(e.clientX - this.stick.ox, e.clientY - this.stick.oy);
       e.preventDefault();
     };
 
     const onEnd = (e) => {
-      if (this.stick.id === null) return;
+      if (!this.stick.active || e.pointerId !== this.stick.id) return;
       this.stick.id = null;
       this.stick.active = false;
       this.stick.x = 0;
@@ -148,31 +157,30 @@ export class Input {
       e.preventDefault();
     };
 
-    zone.addEventListener('touchstart', onStart, { passive: false });
-    zone.addEventListener('touchmove', onMove, { passive: false });
-    zone.addEventListener('touchend', onEnd);
-    zone.addEventListener('touchcancel', onEnd);
+    zone.addEventListener('pointerdown', onStart);
+    zone.addEventListener('pointermove', onMove);
+    zone.addEventListener('pointerup', onEnd);
+    zone.addEventListener('pointercancel', onEnd);
 
     const bindBtn = (btn, down, up) => {
       if (!btn) return;
-      btn.addEventListener('touchstart', (e) => {
-        down();
-        e.preventDefault();
-        e.stopPropagation();
-      }, { passive: false });
-      btn.addEventListener('touchend', (e) => {
+      let held = false;
+      const release = (e) => {
+        if (!held) return;
+        held = false;
         (up || (() => {}))();
         e.preventDefault();
+      };
+      btn.addEventListener('pointerdown', (e) => {
+        if (held) return;
+        held = true;
+        down();
+        try { btn.setPointerCapture(e.pointerId); } catch { /* already released */ }
+        e.preventDefault();
         e.stopPropagation();
       });
-      btn.addEventListener('mousedown', (e) => {
-        down();
-        e.preventDefault();
-      });
-      btn.addEventListener('mouseup', (e) => {
-        (up || (() => {}))();
-        e.preventDefault();
-      });
+      btn.addEventListener('pointerup', release);
+      btn.addEventListener('pointercancel', release);
     };
 
     bindBtn(t.pass, () => this.pushAction('pass'));
@@ -259,12 +267,6 @@ export class Input {
         z = ay;
       }
       const pressed = (i) => !!pad.buttons[i]?.pressed;
-      const edge = (i, name) => {
-        const now = pressed(i);
-        if (now && !this._padPrev[name]) this._padPrev[name] = true;
-        else if (!now) this._padPrev[name] = false;
-        return now && !this._padPrev[name + '_fired'] && (this._padPrev[name + '_fired'] = now);
-      };
       // A / cross: pass. B / circle: tackle. X: shoot charge. RT: sprint.
       if (pressed(0) && !this._padPrev.a) this.pushAction('pass');
       this._padPrev.a = pressed(0);
@@ -278,7 +280,6 @@ export class Input {
       if (pressed(5)) sprint = true;
       if (pressed(9) && !this._padPrev.start) this.fire('pause');
       this._padPrev.start = pressed(9);
-      void edge;
     }
 
     // normalise, keeping sub-unit magnitudes so you can walk slowly
