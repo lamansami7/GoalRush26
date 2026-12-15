@@ -1,5 +1,5 @@
 /**
- * FC27 · NIGHT LEAGUE — world constants and gameplay tuning.
+ * Goal Rush 26 — world constants and gameplay tuning.
  * Coordinates: x = along the pitch length, z = across the width, y = up.
  * Home attacks +x. Away attacks -x.
  */

@@ -9,9 +9,10 @@
     "build": "vite build",
     "preview": "vite preview --host 0.0.0.0 --port 4173",
     "lint": "eslint .",
-    "test": "node test/sim.test.mjs && node test/gait.test.mjs && node test/rules.test.mjs && node test/setpiece.test.mjs && node test/ai.test.mjs && node test/ball.test.mjs && node test/camera.test.mjs && node test/keeper.test.mjs && node test/player.test.mjs && node test/season.test.mjs && node test/storage.test.mjs && node test/determinism.test.mjs && node test/input.test.mjs && node test/matchflow.test.mjs",
+    "test": "node test/sim.test.mjs && node test/gait.test.mjs && node test/rules.test.mjs && node test/setpiece.test.mjs && node test/ai.test.mjs && node test/ball.test.mjs && node test/camera.test.mjs && node test/keeper.test.mjs && node test/player.test.mjs && node test/season.test.mjs && node test/storage.test.mjs && node test/determinism.test.mjs && node test/input.test.mjs && node test/matchflow.test.mjs && node test/merge.test.mjs",
     "test:browser": "node test/browser.test.mjs",
-    "test:visual": "node test/visual.mjs"
+    "test:visual": "node test/visual.mjs",
+    "test:perf": "node test/perf.mjs"
   },
   "dependencies": {
     "@sparticuz/chromium": "^158.0.0",

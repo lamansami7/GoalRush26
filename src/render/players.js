@@ -11,7 +11,7 @@ import {
 } from './gait.js';
 
 /**
- * FC27 player rig.
+ * Goal Rush 26 player rig.
  *
  * The body is built from lathed profiles and capsules, but what makes it move
  * like a footballer is `gait.js`: every frame the ankle target is placed from

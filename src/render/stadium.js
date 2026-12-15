@@ -633,10 +633,10 @@ function buildCenterBadge() {
   ctx.font = 'bold 96px "Arial Black", system-ui, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText('FC27', 0, -18);
+  ctx.fillText('GR26', 0, -18);
   ctx.font = 'bold 30px system-ui, sans-serif';
   ctx.fillStyle = 'rgba(56, 232, 176, 0.6)';
-  ctx.fillText('NIGHT LEAGUE', 0, 62);
+  ctx.fillText('GOAL RUSH 26', 0, 62);
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -987,7 +987,7 @@ function buildTifo(crowdMat) {
   const HL = 52.5;
   const HW = 34;
 
-  const slogans = ['NIGHT LEAGUE', 'ULTRAS', 'FC27', 'NORTE', 'CURVA SUD', 'FORZA'];
+  const slogans = ['GOAL RUSH', 'ULTRAS', 'GR26', 'NORTE', 'CURVA SUD', 'FORZA'];
   const cols = [0x38e8b0, 0x7c6cff, 0xff5a7a, 0xffd166];
 
   const makeBannerTexture = (text, rgb, mirrored = false) => {
