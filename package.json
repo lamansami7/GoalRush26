@@ -1,28 +1,27 @@
 {
-  "name": "react-vite-tailwind",
+  "name": "goal-rush-26",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
   "type": "module",
+  "description": "Goal Rush 26 — a 3D browser football game",
   "scripts": {
-    "dev": "vite",
+    "dev": "vite --host 0.0.0.0 --port 5173",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview --host 0.0.0.0 --port 4173",
+    "lint": "eslint .",
+    "test": "node test/sim.test.mjs && node test/gait.test.mjs && node test/rules.test.mjs && node test/setpiece.test.mjs && node test/ai.test.mjs && node test/ball.test.mjs && node test/camera.test.mjs && node test/keeper.test.mjs && node test/player.test.mjs && node test/season.test.mjs && node test/storage.test.mjs && node test/determinism.test.mjs && node test/input.test.mjs && node test/matchflow.test.mjs && node test/merge.test.mjs",
+    "test:browser": "node test/browser.test.mjs",
+    "test:visual": "node test/visual.mjs",
+    "test:perf": "node test/perf.mjs"
   },
   "dependencies": {
-    "clsx": "2.1.1",
-    "react": "19.2.6",
-    "react-dom": "19.2.6",
-    "tailwind-merge": "3.4.0"
+    "@sparticuz/chromium": "^158.0.0",
+    "puppeteer-core": "^26.0.0",
+    "three": "^0.187.0"
   },
   "devDependencies": {
-    "@tailwindcss/vite": "4.1.17",
-    "@types/node": "22.19.17",
-    "@types/react": "19.2.7",
-    "@types/react-dom": "19.2.3",
-    "@vitejs/plugin-react": "5.1.1",
-    "tailwindcss": "4.1.17",
-    "typescript": "5.9.3",
-    "vite": "7.3.7",
-    "vite-plugin-singlefile": "2.3.0"
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.17.0",
+    "vite": "^8.4.0"
   }
 }
