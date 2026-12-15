@@ -1,23 +1,28 @@
 {
-  "name": "fc27-night-league",
+  "name": "react-vite-tailwind",
   "private": true,
-  "version": "1.0.0",
+  "version": "0.0.0",
   "type": "module",
-  "description": "FC27 Night League — a 3D browser football game",
   "scripts": {
-    "dev": "vite --host 0.0.0.0 --port 5173",
+    "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview --host 0.0.0.0 --port 4173",
-    "test": "node test/sim.test.mjs && node test/gait.test.mjs && node test/rules.test.mjs && node test/setpiece.test.mjs && node test/ai.test.mjs && node test/ball.test.mjs && node test/camera.test.mjs && node test/keeper.test.mjs && node test/player.test.mjs && node test/season.test.mjs && node test/storage.test.mjs && node test/determinism.test.mjs",
-    "test:browser": "node test/browser.test.mjs",
-    "test:visual": "node test/visual.mjs"
+    "preview": "vite preview"
   },
   "dependencies": {
-    "@sparticuz/chromium": "^158.0.0",
-    "puppeteer-core": "^26.0.0",
-    "three": "^0.187.0"
+    "clsx": "2.1.1",
+    "react": "19.2.6",
+    "react-dom": "19.2.6",
+    "tailwind-merge": "3.4.0"
   },
   "devDependencies": {
-    "vite": "^8.4.0"
+    "@tailwindcss/vite": "4.1.17",
+    "@types/node": "22.19.17",
+    "@types/react": "19.2.7",
+    "@types/react-dom": "19.2.3",
+    "@vitejs/plugin-react": "5.1.1",
+    "tailwindcss": "4.1.17",
+    "typescript": "5.9.3",
+    "vite": "7.3.7",
+    "vite-plugin-singlefile": "2.3.0"
   }
 }
