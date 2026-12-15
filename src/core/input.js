@@ -97,13 +97,16 @@ export class Input {
   // ---------------------------------------------------------------- mouse
   _bindMouse() {
     this.canvas.addEventListener('pointerdown', (e) => {
-      if (e.button === 0) this.startCharge();
+      if (e.button === 0) {
+        this.startCharge();
+        // Capture so the release is delivered even if the pointer slides off
+        // the canvas; pointercancel covers interruptions (a call, a gesture,
+        // the OS stealing the pointer). The old mousedown/mouseup pair left
+        // the shot charging forever when the button was released off-target.
+        try { this.canvas.setPointerCapture(e.pointerId); } catch { /* already released */ }
+      }
       if (e.button === 2) this.pushAction('pass');
     });
-    // Pointer capture means the release is delivered even if the pointer
-    // slides off the canvas; pointercancel covers interruptions (a call, a
-    // gesture, the OS stealing the pointer). The old mousedown/mouseup pair
-    // left the shot charging forever when the button was released off-target.
     this.canvas.addEventListener('pointerup', (e) => {
       if (e.button === 0) this.releaseCharge();
     });

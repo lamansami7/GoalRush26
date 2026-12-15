@@ -272,7 +272,8 @@ export class Game {
     this.mode = 'menu';
     this.paused = false;
     this.match = null;
-    this.audio.setCrowd(0.12);
+    // Leaving the match stops the stadium: no crowd bed continues in the menu.
+    this.audio.setCrowd(0);
     this.showMenu();
   }
 
@@ -335,6 +336,24 @@ export class Game {
     document.addEventListener('visibilitychange', () => {
       if (document.hidden && this.match && !this.paused && this.mode !== 'menu') {
         this.togglePause();
+      }
+      // Mobile browsers suspend the AudioContext while the tab is hidden;
+      // coming back must not leave the match mute. (resume() is a no-op when
+      // audio has not been initialised, so no sound starts unexpectedly.)
+      if (!document.hidden) this.audio.resume();
+    });
+
+    // Menu button feedback. Delegated so every .btn/.opt/.club/.chip-btn
+    // click gets the same soft tick without wiring each control. The match
+    // action sounds (kick, whistle…) come from match events, not this.
+    document.addEventListener('pointerdown', (e) => {
+      if (e.target.closest?.('.btn, .opt, .club, .chip-btn, .icon-btn')) {
+        if (!this._audioReady) {
+          this._audioReady = true;
+          this.audio.resume(); // init inside a user gesture, as browsers require
+          this.audio.setCrowd(0); // no stadium ambience until a match starts
+        }
+        if (this.audio.enabled) this.audio.tick();
       }
     });
   }

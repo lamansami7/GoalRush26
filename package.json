@@ -1,9 +1,9 @@
 {
-  "name": "fc27-night-league",
+  "name": "goal-rush-26",
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "description": "FC27 Night League — a 3D browser football game",
+  "description": "Goal Rush 26 — a 3D browser football game",
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 5173",
     "build": "vite build",

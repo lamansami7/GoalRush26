@@ -267,6 +267,31 @@ button {
 .tel-bar i { display: block; height: 100%; width: 50%; border-radius: 99px; background: linear-gradient(90deg, var(--home), var(--accent)); transition: width 0.2s ease; }
 .tel-bar.fatigue i { background: linear-gradient(90deg, var(--gold), #ff8a5c, var(--away)); }
 .tel-title { font-size: 9px; letter-spacing: 0.3em; color: var(--faint); margin-bottom: 8px; }
+.tel-player {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  margin-bottom: 7px;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: none;
+}
+.tel-player b {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--home);
+  background: rgba(56, 232, 176, 0.12);
+  border: 1px solid rgba(56, 232, 176, 0.35);
+  border-radius: 6px;
+  padding: 1px 6px;
+}
+.tel-player span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 130px;
+}
 .tel-mini { display: flex; gap: 6px; flex-wrap: wrap; }
 .chip {
   font-size: 9px; letter-spacing: 0.1em; padding: 4px 7px; border-radius: 7px;
@@ -946,3 +971,34 @@ button {
 .opt .opt-ico svg { display: block; }
 .icon-btn svg { display: block; }
 .icon-btn.off { opacity: 0.45; }
+
+/* ---------- accessibility ---------- */
+/* Keyboard focus is clearly visible on every interactive control. */
+button:focus-visible,
+input:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--home);
+  outline-offset: 2px;
+  border-radius: inherit;
+}
+.setting-input:focus-visible { outline-offset: 1px; }
+/* Text fields keep native selection/caret behaviour even though the game
+   shell disables selection to avoid accidental highlights during play. */
+.setting-input {
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+}
+
+/* Reduced motion: drop the decorative animation but keep the information. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .loader-track i { animation: none; background: var(--home); width: 100%; }
+}

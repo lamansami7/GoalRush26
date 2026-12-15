@@ -74,6 +74,7 @@ export class UI {
     this.telemetry.innerHTML = `
       <div class="tel-card">
         <div class="tel-title">Stamina</div>
+        <div class="tel-player"><b data-k="playerNum">#0</b> <span data-k="playerName">—</span></div>
         <div class="tel-row"><span data-k="stamLabel">Fresh</span><b data-k="stamPct">100%</b></div>
         <div class="tel-bar fatigue"><i data-k="stamBar" style="width:100%"></i></div>
       </div>
@@ -245,6 +246,11 @@ export class UI {
   updateTelemetry(match) {
     const p = match.controlled;
     if (p) {
+      const numEl = this.t('playerNum');
+      const nameEl = this.t('playerName');
+      const numText = `#${p.num}`;
+      if (numEl && numEl.textContent !== numText) numEl.textContent = numText;
+      if (nameEl && nameEl.textContent !== p.name) nameEl.textContent = p.name;
       const pct = Math.round(p.stamina * 100);
       this.t('stamPct').textContent = `${pct}%`;
       this.t('stamBar').style.width = `${pct}%`;
@@ -429,7 +435,7 @@ export class UI {
         <path d="M12 3v3.6"/><path d="M20.6 9.2l-4.7 2.6"/><path d="M17.7 20.3l-2-4.9"/>
         <path d="M6.3 20.3l2-4.9"/><path d="M3.4 9.2l4.7 2.6"/></svg></div>
       <div>
-        <h1>FC<span>27</span> Night League</h1>
+        <h1>Goal Rush <span>26</span></h1>
         <p>7-a-side · neon arena · instant football</p>
       </div>`;
     wrap.appendChild(brand);
@@ -498,7 +504,7 @@ export class UI {
 
     // ---- difficulty ----
     left.appendChild(el('div', 'field-label', 'Difficulty'));
-    const diffWrap = el('div', 'options three');
+    const diffWrap = el('div', 'options two');
     Object.values(DIFFICULTY).forEach((d) => {
       const b = el(
         'button',
