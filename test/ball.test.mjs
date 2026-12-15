@@ -75,6 +75,7 @@ test('post collision emits post and sets frameHit', () => {
   const beforeRoll = b.rollDist;
   b.step(1 / 60, emit);
   assert.ok(ev.some((e) => e.t === 'post'), 'post event emitted');
+  assert.ok(b.rollDist >= beforeRoll, 'roll distance is monotonic');
   assert.ok(b.frameHit && b.frameHit.kind === 'post', 'frameHit recorded as post');
 });
 
@@ -102,7 +103,7 @@ test('side board reflects the ball and emits wall', () => {
 test('inNet is null until a goal and stays set after', () => {
   const b = new Ball();
   assert.equal(b.inNet, null);
-  const { ev, emit } = events();
+  const { emit } = events();
   b.place(HALF + R + 0.6, 0, R);
   b.step(1 / 60, emit);
   assert.equal(b.inNet, 'home');
@@ -112,7 +113,7 @@ test('inNet is null until a goal and stays set after', () => {
 
 test('reset clears inNet and returns ball to centre', () => {
   const b = new Ball();
-  const { ev, emit } = events();
+  const { emit } = events();
   b.place(HALF + R + 0.6, 0, R);
   b.step(1 / 60, emit);
   assert.equal(b.inNet, 'home');
@@ -125,7 +126,7 @@ test('reset clears inNet and returns ball to centre', () => {
 
 test('NaN protection resets the ball safely to centre', () => {
   const b = new Ball();
-  const { ev, emit } = events();
+  const { emit } = events();
   b.kick(20, 5, 20, 0);
   // inject NaN into position and velocity
   b.x = NaN;
@@ -146,7 +147,7 @@ test('NaN protection resets the ball safely to centre', () => {
 
 test('partial NaN in velocity only is zeroed without full reset', () => {
   const b = new Ball();
-  const { ev, emit } = events();
+  const { emit } = events();
   b.place(5, 5, R);
   b.vx = NaN;
   b.step(1 / 60, emit);

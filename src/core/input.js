@@ -244,14 +244,13 @@ export class Input {
   update() {
     let x = 0;
     let z = 0;
-    let sprint = false;
 
     // ---- keyboard ----
     if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) z -= 1;
     if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) z += 1;
     if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) x -= 1;
     if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) x += 1;
-    sprint = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+    let sprint = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
 
     // ---- touch overrides when the stick is held ----
     if (this.stick.active) {

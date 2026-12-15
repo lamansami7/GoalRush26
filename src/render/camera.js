@@ -60,7 +60,7 @@ const MODE_ORDER = ['broadcast', 'tv', 'closeup', 'player'];
  * swoop, trauma-based shake and a proper aspect-aware framing.
  */
 export class MatchCamera {
-  constructor(camera, scene) {
+  constructor(camera) {
     this.camera = camera;
     this.mode = 'broadcast';
     this.baseFov = PRESETS.broadcast.fov;
@@ -154,8 +154,8 @@ export class MatchCamera {
     const rz = -fx;
 
     // stick up (screenZ < 0) drives "forward", stick right (screenX > 0) "right"
-    let x = fx * -screenZ + rx * screenX;
-    let z = fz * -screenZ + rz * screenX;
+    const x = fx * -screenZ + rx * screenX;
+    const z = fz * -screenZ + rz * screenX;
 
     const m = Math.hypot(x, z);
     if (m < 1e-5) return { x: 0, z: 0 };
@@ -165,8 +165,8 @@ export class MatchCamera {
   /** The pitch-direction the camera is facing, used for aiming shots/passes. */
   forward() {
     const p = this.camera.position;
-    let fx = -p.x;
-    let fz = -p.z;
+    const fx = -p.x;
+    const fz = -p.z;
     const len = Math.hypot(fx, fz) || 1;
     return { x: fx / len, z: fz / len };
   }

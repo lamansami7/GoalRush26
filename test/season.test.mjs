@@ -26,7 +26,7 @@ test('season builds with a full table and double round-robin fixtures', () => {
   assert.equal(s.fixtures.length, LEAGUE_SIZE * (LEAGUE_SIZE - 1));
   // no fixture is marked played yet
   assert.ok(s.fixtures.every((f) => !f.played));
-  assert.equal(nextFixture(s)?.played, undefined || false);
+  assert.equal(nextFixture(s)?.played, false);
 });
 
 test('nextFixture returns the next unplayed fixture involving the user club', () => {
@@ -63,6 +63,7 @@ test('applyResult updates the user club row: win = 3 pts', () => {
 test('a draw awards 1 point to the user club', () => {
   const s = season();
   const fx = nextFixture(s);
+  assert.ok(fx, 'a fixture is scheduled before the result is applied');
   applyResult(s, { home: 1, away: 1 });
   const st = standings(s);
   const row = st.find((t) => t.club === 'nightwatch');
@@ -78,6 +79,7 @@ test('a draw awards 1 point to the user club', () => {
 test('standings are sorted by points, then GD, then GF', () => {
   const s = season();
   const fx = nextFixture(s);
+  assert.ok(fx, 'a fixture is scheduled before the result is applied');
   applyResult(s, { home: 3, away: 0 });
   const st = standings(s);
   // nightwatch won its fixture, so it has 3 pts and +3 GD
@@ -100,6 +102,7 @@ test('standings are sorted by points, then GD, then GF', () => {
 test('userPosition returns 1-based rank', () => {
   const s = season();
   const fx = nextFixture(s);
+  assert.ok(fx, 'a fixture is scheduled before the result is applied');
   applyResult(s, { home: 3, away: 0 });
   const pos = userPosition(s);
   assert.ok(pos >= 1 && pos <= LEAGUE_SIZE);
@@ -125,7 +128,6 @@ test('season completes after every fixture is played', () => {
 test('applyResult is a no-op when no fixtures remain', () => {
   const s = season();
   while (!seasonComplete(s)) {
-    const fx = nextFixture(s);
     applyResult(s, { home: 1, away: 1 });
   }
   const before = JSON.stringify(s);

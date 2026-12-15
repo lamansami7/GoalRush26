@@ -18,7 +18,6 @@ import { mergeStaticMeshes } from './merge.js';
 const BANK_START = 2.6; // first row sits just beyond the boards
 const BANK_DEPTH = 27; // horizontal run of the seating rake
 const BANK_RISE = 21.0; // how high the back row sits
-const WALK_WIDTH = 3.0; // concourse at the top
 const ROOF_HEIGHT = 23.5;
 
 /**

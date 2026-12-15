@@ -6,7 +6,7 @@ import { GameAudio } from './core/audio.js';
 import { Cloud, store } from './core/storage.js';
 import { Match } from './game/match.js';
 import { CLUBS, clubById } from './game/teams.js';
-import { DIFFICULTY, MATCH_LENGTHS, QUALITY_PRESETS } from './game/constants.js';
+import { MATCH_LENGTHS } from './game/constants.js';
 import {
   applyResult,
   clearSeason,

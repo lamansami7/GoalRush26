@@ -364,7 +364,9 @@ try {
   console.log('--- warnings:', warnings.length);
   warnings.slice(0, 6).forEach((w) => console.log('   WARN', w.slice(0, 200)));
 
-  const ok =
+  // Verdict: assign the OUTER ok (a `const` here would shadow it and leave the
+  // final verdict stuck on its initial `false`).
+  ok =
     menuVisible &&
     drawStats.calls >= 1 && drawStats.frame > 0 &&
     afterStart.mode === 'play' &&

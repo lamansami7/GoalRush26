@@ -71,7 +71,6 @@ function keeperSaveCall(m, gk) {
 test('the keeper dives on shots toward goal', () => {
   const m = makeMatch(1);
   const { gk } = shootAtAwayGoal(m);
-  const before = gk.diveAnim;
   keeperSaveCall(m, gk);
   assert.equal(gk.diveAnim, 1, 'keeper dives when a shot is on its way');
   assert.ok(gk.diveDir === -1 || gk.diveDir === 1, 'dive has a direction');

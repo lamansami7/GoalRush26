@@ -1,5 +1,5 @@
 import { PITCH, PLAYER } from './constants.js';
-import { clamp, dist } from './math.js';
+import { clamp } from './math.js';
 import { crossPoint } from './ball.js';
 
 /**
@@ -10,7 +10,7 @@ import { crossPoint } from './ball.js';
  * from the projected crossing point. That roll decides the outcome for the
  * whole shot, so keepers can't retry sixty times a second.
  */
-export function keeperSave(match, gk, dt) {
+export function keeperSave(match, gk, _dt) {
   const ball = match.ball;
   if (ball.inNet) return false;
   if (match.possessor === gk) return false;

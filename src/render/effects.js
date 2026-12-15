@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { makeGlowTexture, makeSparkTexture } from './materials.js';
+import { makeSparkTexture } from './materials.js';
 import { rand } from '../game/math.js';
 
 /**

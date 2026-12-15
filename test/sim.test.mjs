@@ -54,7 +54,7 @@ const runs = [];
 
 for (const difficulty of ['rookie', 'pro', 'legendary']) {
   for (const seed of [1, 7, 42]) {
-    const { m, t, tally } = runMatch({
+    const { m, tally } = runMatch({
       homeClub: 'nightwatch',
       awayClub: 'violet',
       userTeam: 'home',

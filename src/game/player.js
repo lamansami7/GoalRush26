@@ -1,5 +1,5 @@
 import { PLAYER } from './constants.js';
-import { angleLerp, approach, clamp } from './math.js';
+import { angleLerp, clamp } from './math.js';
 
 let nextId = 1;
 

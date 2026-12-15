@@ -1,8 +1,6 @@
-import { PITCH, PLAYER } from './constants.js';
+import { PITCH } from './constants.js';
 import { clamp, dist, lerp } from './math.js';
 import { crossPoint } from './ball.js';
-
-const T = {};
 
 /** Team attacking direction: home -> +1, away -> -1. */
 const dirOf = (team) => (team === 'home' ? 1 : -1);

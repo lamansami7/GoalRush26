@@ -380,7 +380,7 @@ export class Match {
     }
 
     this.updatePossession(dt);
-    this.updateControlled(dt);
+    this.updateControlled();
     this.updatePenalty(dt);
     this.tryHeaders(dt);
     this.checkOutOfPlay();
@@ -584,7 +584,7 @@ export class Match {
     return bd < BALL.controlRadius + 0.6 ? best : null;
   }
 
-  updateControlled(dt) {
+  updateControlled() {
     if (this.state !== 'play' || this.penaltyActive) return;
     // auto-switch when the ball is loose and close to a teammate
     if (this.controlledSwitchLock <= 0) {
@@ -606,7 +606,6 @@ export class Match {
    */
   updatePlayers(dt, paused) {
     const ball = this.ball;
-    const diff = this.diff;
 
     // each team picks a presser + the two closest players to hunt a loose ball
     for (const team of ['home', 'away']) {
@@ -626,7 +625,6 @@ export class Match {
 
     for (const p of this.players) {
       if (p.sentOff) continue;
-      const team = p.team;
       const isUserControlled = p === this.controlled && !paused && this.state === 'play';
 
       // a penalty freezes everybody except the taker and the keeper
@@ -758,7 +756,7 @@ export class Match {
     // forward toward the goal. This is what makes passing feel intentional.
     let aimX = this.input.aimX;
     let aimZ = this.input.aimZ;
-    let hasAim = Math.hypot(aimX, aimZ) > 0.18;
+    const hasAim = Math.hypot(aimX, aimZ) > 0.18;
     if (!hasAim) {
       aimX = dir;
       aimZ = 0;
@@ -839,7 +837,6 @@ export class Match {
   userThrough(p) {
     if (this.possessor !== p || p.kickCd > 0) return;
     const dir = attackDir(p.team);
-    const line = offsideLineX(this, p.team);
     let runner = null;
     let bestScore = -Infinity;
     for (const m of this.players) {
@@ -965,7 +962,7 @@ export class Match {
     p.triggerKick(power);
     p.faceToward(goalX, aimZ, 1);
     this.noteKick(p, { shot: true });
-    this.kickBallGoal(p, goalX, aimZ, elev, speed, spin, p.power);
+    this.kickBallGoal(p, goalX, aimZ, elev, speed, spin);
 
     const s = this.stats[p.team];
     s.shots++;
@@ -1008,7 +1005,7 @@ export class Match {
   }
 
   /** Aimed kick toward a 3D point (goal, teammate). */
-  kickBallGoal(p, gx, gz, elevation, speed, spin, powerMul = 1) {
+  kickBallGoal(p, gx, gz, elevation, speed, spin) {
     const ball = this.ball;
     const dx = gx - p.x;
     const dz = gz - p.z;
@@ -1360,7 +1357,7 @@ export class Match {
     p._sprint = (!near || near.d > 4.5) && p.stamina > 0.18 && Math.abs(goalX - p.x) > 12;
   }
 
-  aiPass(p, target, power) {
+  aiPass(p, target) {
     if (p.kickCd > 0 || !target || this.possessor !== p) return;
     const d = dist(p.x, p.z, target.x, target.z);
     const pressure = pressureOn(this, p, p.team);
@@ -1410,7 +1407,6 @@ export class Match {
       shot.elevation,
       speed,
       this.randRange(-2.5, 2.5),
-      p.power,
     );
     const s = this.stats[p.team];
     s.shots++;

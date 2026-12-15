@@ -45,7 +45,7 @@ export class World {
     this.effects = new Effects(scene);
     this.ballModel = new BallModel(scene);
     this.ballModel.setCamera(this.camera);
-    this.matchCamera = new MatchCamera(camera, scene);
+    this.matchCamera = new MatchCamera(camera);
     this.models = [];
     this._proj = new THREE.Vector3();
 
@@ -431,7 +431,7 @@ export class World {
 
     // weather + crowd atmosphere
     this.rain.userData.update?.(this._clock);
-    let targetExcite = 0.06;
+    let targetExcite;
     if (match.state === 'goal') targetExcite = 0.95;
     else if (match.state === 'penalty') targetExcite = 0.8;
     else if (match.state === 'freekick') targetExcite = 0.38;

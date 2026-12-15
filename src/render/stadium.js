@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import { PITCH } from '../game/constants.js';
 import {
-  makeCrowdTexture,
   makeGlowTexture,
   makeNetTexture,
   makePitchNormal,
@@ -15,7 +14,6 @@ import {
   buildPylons,
   buildExterior,
   buildRoof,
-  populateCrowd,
   randAt,
 } from './bowl.js';
 import { mergeStaticMeshes } from './merge.js';

@@ -684,7 +684,7 @@ export class PlayerModel {
    * Kit patterns drawn as thin shells that follow the torso profile, so a sash
    * or a hoop sits on the shirt instead of intersecting it.
    */
-  _addKitPattern(torso, pattern, baseMat, altMat, accent, matAccent) {
+  _addKitPattern(torso, pattern, baseMat, altMat, accent, _matAccent) {
     if (!pattern || pattern === 'plain') return;
 
     const sample = (y0, y1, pad = 0.006) => {
