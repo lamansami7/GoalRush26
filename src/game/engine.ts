@@ -45,7 +45,6 @@ import {
   resolveKits,
 } from "./config";
 
-let nextPlayerId = 1;
 
 // ------------------------------------------------------------
 // Construction
@@ -213,7 +212,8 @@ export function createGame(opts: CreateGameOptions = {}): Game {
         ratingScale * (role === "def" ? 1.08 : role === "mid" ? 0.94 : role === "gk" ? 1.05 : 0.78);
 
       const p: Player = {
-        id: nextPlayerId++,
+        // Match-local roster IDs are identical in a host and its guest shell.
+        id: g.players.length + 1,
         team,
         idx: i,
         role,
@@ -2194,7 +2194,7 @@ function collideBallPosts(g: Game) {
 function checkGoalOrOut(g: Game) {
   const b = g.ball;
   // Right goal (scored by team 0)
-  if (b.x >= PITCH.right + BALL_R * 0.45) {
+  if (b.x >= PITCH.right + BALL_R) {
     if (Math.abs(b.y - CY) <= GOAL.half - 2 && b.z < GOAL.height) {
       scoreGoal(g, 0);
       return;
@@ -2210,7 +2210,7 @@ function checkGoalOrOut(g: Game) {
     }
   }
   // Left goal (scored by team 1)
-  if (b.x <= PITCH.left - BALL_R * 0.45) {
+  if (b.x <= PITCH.left - BALL_R) {
     if (Math.abs(b.y - CY) <= GOAL.half - 2 && b.z < GOAL.height) {
       scoreGoal(g, 1);
       return;
@@ -2264,7 +2264,7 @@ function updateOwnedBall(g: Game, dt: number) {
 
   // Allow dribbling cleanly across the goal line for a tap-in!
   const inMouth = Math.abs(b.y - CY) < GOAL.half - 4;
-  if (inMouth && (b.x >= PITCH.right + BALL_R * 0.45 || b.x <= PITCH.left - BALL_R * 0.45)) {
+  if (inMouth && (b.x >= PITCH.right + BALL_R || b.x <= PITCH.left - BALL_R)) {
     checkGoalOrOut(g);
     return;
   }

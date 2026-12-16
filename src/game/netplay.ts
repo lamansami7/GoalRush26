@@ -8,10 +8,8 @@
 // snapshots (20 Hz); guest streams inputs (25 Hz + edges).
 // ============================================================
 
-import {
-  compressToEncodedURIComponent,
-  decompressFromEncodedURIComponent,
-} from "lz-string";
+import LZString from "lz-string";
+const { compressToEncodedURIComponent, decompressFromEncodedURIComponent } = LZString;
 import type {
   CardRecord,
   Game,

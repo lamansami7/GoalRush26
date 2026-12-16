@@ -46,6 +46,12 @@ export const PROFILE_CRESTS: CrestStyle[] = ["lion", "crown", "star", "eagle", "
 const FRIENDS_KEY = "goalrush26_profiles_v1";
 const RECORDS_KEY = "goalrush26_records_v1";
 
+// Scope browser-local saves by account without migrating guest data into an account.
+// This is display isolation, not a substitute for database access control.
+export function localSaveKey(key: string, scope?: string): string {
+  return scope ? `${key}:account:${scope}` : key;
+}
+
 function safeParse<T>(raw: string | null, fallback: T): T {
   if (!raw) return fallback;
   try {
@@ -55,33 +61,33 @@ function safeParse<T>(raw: string | null, fallback: T): T {
   }
 }
 
-export function loadProfiles(): FriendProfile[] {
+export function loadProfiles(scope?: string): FriendProfile[] {
   try {
-    return safeParse<FriendProfile[]>(localStorage.getItem(FRIENDS_KEY), []);
+    return safeParse<FriendProfile[]>(localStorage.getItem(localSaveKey(FRIENDS_KEY, scope)), []);
   } catch {
     return [];
   }
 }
 
-export function saveProfiles(list: FriendProfile[]) {
+export function saveProfiles(list: FriendProfile[], scope?: string) {
   try {
-    localStorage.setItem(FRIENDS_KEY, JSON.stringify(list));
+    localStorage.setItem(localSaveKey(FRIENDS_KEY, scope), JSON.stringify(list));
   } catch {
     /* storage unavailable */
   }
 }
 
-export function loadRecords(): MatchRecord[] {
+export function loadRecords(scope?: string): MatchRecord[] {
   try {
-    return safeParse<MatchRecord[]>(localStorage.getItem(RECORDS_KEY), []);
+    return safeParse<MatchRecord[]>(localStorage.getItem(localSaveKey(RECORDS_KEY, scope)), []);
   } catch {
     return [];
   }
 }
 
-export function saveRecords(list: MatchRecord[]) {
+export function saveRecords(list: MatchRecord[], scope?: string) {
   try {
-    localStorage.setItem(RECORDS_KEY, JSON.stringify(list.slice(0, 24)));
+    localStorage.setItem(localSaveKey(RECORDS_KEY, scope), JSON.stringify(list.slice(0, 24)));
   } catch {
     /* storage unavailable */
   }
@@ -125,6 +131,7 @@ export function recordResult(
   s1: number,
   s2: number,
   mode: MatchRecord["mode"],
+  scope?: string,
 ): { profiles: FriendProfile[]; records: MatchRecord[] } {
   const now = Date.now();
   const next = profiles.map((p) => {
@@ -165,9 +172,9 @@ export function recordResult(
     s1,
     s2,
   };
-  const records = [rec, ...loadRecords()].slice(0, 24);
-  saveProfiles(next);
-  saveRecords(records);
+  const records = [rec, ...loadRecords(scope)].slice(0, 24);
+  saveProfiles(next, scope);
+  saveRecords(records, scope);
   return { profiles: next, records };
 }
 

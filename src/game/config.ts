@@ -42,6 +42,8 @@ export type Role = "gk" | "def" | "mid" | "fwd";
 export type Difficulty = "amateur" | "pro" | "worldclass" | "legend";
 export type Weather = "day" | "sunset" | "night" | "rain";
 export type FormationId = "2-3-1" | "3-2-1" | "2-2-2" | "1-3-2";
+export type GraphicsQuality = "economy" | "balanced";
+
 export type GameMode = "quick" | "2p" | "cup" | "penalties" | "online";
 export type Mentality = "defensive" | "balanced" | "attacking";
 export type CameraMode = "broadcast" | "wide";

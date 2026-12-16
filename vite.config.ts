@@ -1,19 +1,17 @@
-import path from "path";
-import { fileURLToPath } from "url";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { defineConfig } from "vite";
-import { viteSingleFile } from "vite-plugin-singlefile";
+import { defineConfig, loadEnv } from "vite";
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+export default defineConfig(({ mode }) => {
+  const { VITE_SUPABASE_PUBLISHABLE_KEY: key } = loadEnv(mode, process.cwd(), "VITE_SUPABASE_");
+  if (key && !/^sb_publishable_[\w-]+$/.test(key)) {
+    throw new Error("VITE_SUPABASE_PUBLISHABLE_KEY must be a browser-safe Supabase publishable key.");
+  }
 
-// https://vite.dev/config/
-export default defineConfig({
-  plugins: [react(), tailwindcss(), viteSingleFile()],
-  resolve: {
-    alias: {
-      "@": path.resolve(__dirname, "src"),
-    },
-  },
+  return {
+    base: "./",
+    plugins: [react(), tailwindcss()],
+    server: { host: "127.0.0.1" },
+    preview: { host: "127.0.0.1" },
+  };
 });

@@ -354,7 +354,7 @@ function buildBackground(g: Game): HTMLCanvasElement {
 
 // ----------------------------- animated crowd -----------------------------
 
-function drawCrowd(ctx: CanvasRenderingContext2D, g: Game) {
+function drawCrowd(ctx: CanvasRenderingContext2D, g: Game, economy: boolean) {
   const fans = getFans();
   const k0 = g.kits[0].primary;
   const k1 = g.kits[1].primary;
@@ -364,10 +364,10 @@ function drawCrowd(ctx: CanvasRenderingContext2D, g: Game) {
   const amp = 0.6 + ex * 3.6;
   const freq = 3.2 + ex * 6.5;
 
-  for (let i = 0; i < fans.length; i++) {
+  for (let i = 0; i < fans.length; i += economy ? 3 : 1) {
     const f = fans[i];
     // Wave ripples horizontally across the stadium during big moments
-    const wave = Math.sin(t * freq + f.phase + f.x * 0.012);
+    const wave = economy ? 0 : Math.sin(t * freq + f.phase + f.x * 0.012);
     const by = f.y - Math.max(0, wave) * amp;
     // Home end wears mostly home colors; away end wears mostly away colors
     let col = palette[f.colorIdx];
@@ -1468,9 +1468,9 @@ function drawParticles(ctx: CanvasRenderingContext2D, g: Game, front: boolean) {
 
 // ----------------------------- floodlights & rain -----------------------------
 
-function drawAtmosphere(ctx: CanvasRenderingContext2D, g: Game) {
+function drawAtmosphere(ctx: CanvasRenderingContext2D, g: Game, economy: boolean) {
   const wp = WEATHER_PRESETS[g.weather];
-  if (wp.floodlights) {
+  if (wp.floodlights && !economy) {
     ctx.save();
     ctx.globalCompositeOperation = "screen";
     const corners = [
@@ -1500,14 +1500,14 @@ function drawAtmosphere(ctx: CanvasRenderingContext2D, g: Game) {
     ctx.strokeStyle = "rgba(200, 232, 255, 0.28)";
     ctx.lineWidth = 1.2;
     const t = g.time;
-    for (let i = 0; i < 150; i++) {
+    ctx.beginPath();
+    for (let i = 0; i < (economy ? 45 : 150); i++) {
       const rx = ((i * 97.3 + t * 240) % (WORLD_W + 120)) - 60;
       const ry = ((i * 61.7 + t * 920) % (WORLD_H + 80)) - 40;
-      ctx.beginPath();
       ctx.moveTo(rx, ry);
       ctx.lineTo(rx - 7, ry + 22);
-      ctx.stroke();
     }
+    ctx.stroke();
     ctx.restore();
   }
 }
@@ -1610,6 +1610,7 @@ function lerpSnap(a: PlayerSnap, b: PlayerSnap, t: number): PlayerSnap {
 
 export interface RenderOpts {
   radar: boolean;
+  economy: boolean;
 }
 
 export function renderScene(
@@ -1639,14 +1640,14 @@ export function renderScene(
   ctx.scale(useScale, useScale);
   ctx.translate(-camX, -camY);
 
-  if (g.shake > 0.01 && !g.replay) {
+  if (g.shake > 0.01 && !g.replay && !opts.economy) {
     const a = g.shake * 10;
     ctx.translate((Math.random() - 0.5) * a, (Math.random() - 0.5) * a);
   }
 
   // Baked stadium & pitch
   ctx.drawImage(buildBackground(g), 0, 0);
-  drawCrowd(ctx, g);
+  drawCrowd(ctx, g, opts.economy);
   drawLedBoards(ctx, g);
   drawTurfMarks(ctx, g);
 
@@ -1739,7 +1740,7 @@ export function renderScene(
   drawGoal(ctx, PITCH.left, -1, rAmpL, rYL, "front");
   drawGoal(ctx, PITCH.right, 1, rAmpR, rYR, "front");
   drawCornerFlags(ctx, g);
-  drawAtmosphere(ctx, g);
+  drawAtmosphere(ctx, g, opts.economy);
 
   // Goal flash burst
   if (g.flashGoal > 0.01 && g.goalTeam != null && !g.replay) {
