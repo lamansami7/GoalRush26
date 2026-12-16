@@ -17,7 +17,7 @@ export function initializeAccounts(): AccountSetup {
     const local = ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname);
     if (parsed.protocol !== "https:" && !(local && parsed.protocol === "http:")) return { mode: "invalid" };
     if (parsed.username || parsed.password || parsed.search || parsed.hash) return { mode: "invalid" };
-    return { mode: "configured", client: createClient(url, key) };
+    return { mode: "configured", client: createClient(url, key, { auth: { flowType: "implicit" } }) };
   } catch {
     return { mode: "invalid" };
   }
@@ -33,4 +33,11 @@ export function isRecoveryLocation(): boolean {
   const url = new URL(window.location.href);
   return url.searchParams.get("account") === "recover" ||
     new URLSearchParams(url.hash.slice(1)).get("type") === "recovery";
+}
+
+// Capture before the SDK consumes the URL. The marker alone does not prove that
+// this tab received a recovery session, including when another tab recovers.
+export function recoveryAccessToken(): string | null {
+  const params = new URLSearchParams(window.location.hash.slice(1));
+  return params.get("type") === "recovery" ? params.get("access_token") : null;
 }

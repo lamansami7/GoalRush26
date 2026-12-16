@@ -232,6 +232,7 @@ function Joystick({ onVector }: { onVector: (x: number, y: number, active: boole
       }}
       onPointerUp={end}
       onPointerCancel={end}
+      onLostPointerCapture={end}
       onContextMenu={(e) => e.preventDefault()}
     >
       <div className="absolute inset-0 flex items-center justify-center">
@@ -250,12 +251,14 @@ function TouchButton({
   className,
   onDown,
   onUp,
+  onCancel,
   small,
 }: {
   label: string;
   className: string;
   onDown: () => void;
   onUp?: () => void;
+  onCancel?: () => void;
   small?: boolean;
 }) {
   return (
@@ -277,7 +280,8 @@ function TouchButton({
         e.preventDefault();
         onUp?.();
       }}
-      onPointerCancel={() => onUp?.()}
+      onPointerCancel={onCancel}
+      onLostPointerCapture={onCancel}
       onContextMenu={(e) => e.preventDefault()}
     >
       {label}
@@ -425,10 +429,22 @@ export default function SoccerGame({ storageScope, accountActions }: { storageSc
   const lastPenUiRef = useRef(-1);
   const togglePauseRef = useRef<(() => void) | null>(null);
 
+  const keysRef = useRef(new Set<string>());
+  const resetInputs = useCallback(() => {
+    keysRef.current.clear();
+    k1Ref.current = { x: 0, y: 0, shift: false };
+    k2Ref.current = { x: 0, y: 0, shift: false };
+    joyRef.current = { active: false, x: 0, y: 0 };
+    input1Ref.current = createInput();
+    input2Ref.current = createInput();
+  }, []);
   const setPausedBoth = useCallback((v: boolean) => {
+    resetInputs();
+    netPeerInputRef.current = createInput();
     pausedRef.current = v;
     setPaused(v);
-  }, []);
+    if (v) audioRef.current?.silenceCrowd();
+  }, [resetInputs]);
 
   // Touch & orientation detection
   useEffect(() => {
@@ -499,9 +515,10 @@ export default function SoccerGame({ storageScope, accountActions }: { storageSc
 
   // Keyboard listener (handles 1P, 2P local VS, and Penalty Shootout)
   useEffect(() => {
-    const keys = new Set<string>();
+    if (renderFailed) return;
+    const keys = keysRef.current;
     const recompute = () => {
-      const twoP = gameRef.current?.twoPlayer && screenRef.current === "match";
+      const twoP = gameRef.current?.twoPlayer && !netRef.current && screenRef.current === "match";
       let x1 = 0;
       let y1 = 0;
       if (keys.has("KeyA") || (!twoP && keys.has("ArrowLeft"))) x1 -= 1;
@@ -536,7 +553,7 @@ export default function SoccerGame({ storageScope, accountActions }: { storageSc
         if (!e.repeat) togglePauseRef.current?.();
         return;
       }
-      if (e.repeat) return;
+      if (pausedRef.current || e.repeat) return;
       keys.add(e.code);
 
       // Penalty shootout shortcut
@@ -549,7 +566,7 @@ export default function SoccerGame({ storageScope, accountActions }: { storageSc
       }
 
       const g = gameRef.current;
-      const twoP = !!(g?.twoPlayer && screenRef.current === "match");
+      const twoP = !!(g?.twoPlayer && !netRef.current && screenRef.current === "match");
       const i1 = input1Ref.current;
       const i2 = input2Ref.current;
 
@@ -606,6 +623,7 @@ export default function SoccerGame({ storageScope, accountActions }: { storageSc
             break;
           case "KeyK":
           case "KeyX":
+            if (!i1.shootHeld) i1.shootReleaseQueued = false;
             i1.shootHeld = true;
             break;
           case "KeyL":
@@ -629,7 +647,7 @@ export default function SoccerGame({ storageScope, accountActions }: { storageSc
 
     const onKeyUp = (e: KeyboardEvent) => {
       if (!keys.delete(e.code)) return;
-      const twoP = !!(gameRef.current?.twoPlayer && screenRef.current === "match");
+      const twoP = !!(gameRef.current?.twoPlayer && !netRef.current && screenRef.current === "match");
       if (twoP) {
         if (e.code === "KeyG") {
           input1Ref.current.shootHeld = false;
@@ -639,33 +657,31 @@ export default function SoccerGame({ storageScope, accountActions }: { storageSc
           input2Ref.current.shootHeld = false;
           input2Ref.current.shootReleaseQueued = true;
         }
-      } else if (e.code === "KeyK" || e.code === "KeyX") {
+      } else if ((e.code === "KeyK" || e.code === "KeyX") && !keys.has("KeyK") && !keys.has("KeyX")) {
+        if (input1Ref.current.shootHeld) input1Ref.current.shootReleaseQueued = true;
         input1Ref.current.shootHeld = false;
-        input1Ref.current.shootReleaseQueued = true;
       }
       recompute();
     };
 
     const onBlur = () => {
-      keys.clear();
-      k1Ref.current = { x: 0, y: 0, shift: false };
-      k2Ref.current = { x: 0, y: 0, shift: false };
-      input1Ref.current.shootHeld = false;
-      input2Ref.current.shootHeld = false;
-      composeMove();
+      resetInputs();
       // Online matches must never auto-pause on blur (the sim streams to a friend).
       if (screenRef.current === "match" && !netRef.current) setPausedBoth(true);
     };
 
+    const onVisibility = () => { if (document.hidden) onBlur(); };
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
     window.addEventListener("blur", onBlur);
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", onBlur);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [composeMove, setPausedBoth]);
+  }, [composeMove, renderFailed, resetInputs, setPausedBoth]);
 
   // Drain synthesized audio events
   const drainEvents = useCallback((events: GameEvent[]) => {
@@ -738,6 +754,7 @@ export default function SoccerGame({ storageScope, accountActions }: { storageSc
 
   // Main RAF loop (drives either Match/Attract OR Penalty Shootout)
   useEffect(() => {
+    if (renderFailed) return;
     const canvas = canvasRef.current;
     const stage = stageRef.current;
     if (!canvas || !stage) return;
@@ -780,6 +797,9 @@ export default function SoccerGame({ storageScope, accountActions }: { storageSc
 
     let lastDraw = -Infinity;
     let lastDrawnGame: Game | null = null;
+    let lastDrawnMode = "";
+    let lastDrawnCamera = "";
+    let lastDrawnSnapshot = -1;
     const drawFrame = (now: number) => {
       let dt = (now - last) / 1000;
       last = now;
@@ -819,14 +839,8 @@ export default function SoccerGame({ storageScope, accountActions }: { storageSc
           if (n === 5) acc = 0;
           if (g.events.length) {
             const evs = g.events.splice(0);
+            evOutboxRef.current = evOutboxRef.current.concat(evs).slice(-48);
             drainEvents(evs);
-            evOutboxRef.current.push(...evs);
-          }
-          snapAccRef.current++;
-          if (snapAccRef.current >= 3) {
-            snapAccRef.current = 0;
-            netSentCountRef.current++;
-            np!.send({ t: "snap", s: buildSnapshot(g, evOutboxRef.current.splice(0)) });
           }
           crowdAcc += dt;
           if (crowdAcc >= 0.22) {
@@ -834,12 +848,20 @@ export default function SoccerGame({ storageScope, accountActions }: { storageSc
             audioRef.current?.crowdIntensity(clamp(g.crowdExcite, 0, 1));
           }
         }
-      } else if (isNetMatch) {
+        snapAccRef.current += dt;
+        if (snapAccRef.current >= 1 / 20) {
+          snapAccRef.current %= 1 / 20;
+          if (np!.send({ t: "snap", s: buildSnapshot(g, evOutboxRef.current) })) {
+            netSentCountRef.current++;
+            evOutboxRef.current = [];
+          }
+        }
+      } else if (isNetMatch && !pausedRef.current) {
         // ---- ONLINE GUEST: renders streamed snapshots, uploads inputs ----
         guestSendAccRef.current += dt;
         if (guestSendAccRef.current >= 0.04) {
           guestSendAccRef.current = 0;
-          np!.send({ t: "in", d: packInput(input1Ref.current) });
+          const sentHeld = np!.send({ t: "in", d: packInput(input1Ref.current) });
           const i = input1Ref.current;
           const edgeMap: [boolean, EdgeKey, () => void][] = [
             [i.passQueued, "pass", () => (i.passQueued = false)],
@@ -851,10 +873,7 @@ export default function SoccerGame({ storageScope, accountActions }: { storageSc
             [i.skipQueued, "skip", () => (i.skipQueued = false)],
           ];
           for (const [flag, key, clear] of edgeMap) {
-            if (flag) {
-              np!.send({ t: "e", k: key });
-              clear();
-            }
+            if (sentHeld && flag && np!.send({ t: "e", k: key })) clear();
           }
         }
         crowdAcc += dt;
@@ -907,11 +926,17 @@ export default function SoccerGame({ storageScope, accountActions }: { storageSc
 
       const active = gameRef.current!;
       const menu = screenRef.current !== "match";
-      if (invalidated || active !== lastDrawnGame || !menu || now - lastDraw >= 1000 / 15) {
+      const drawMode = menu ? "menu" : pausedRef.current ? "paused" : "match";
+      if (invalidated || active !== lastDrawnGame || drawMode !== lastDrawnMode ||
+          active.cameraMode !== lastDrawnCamera || lastDrawnSnapshot !== netSnapCountRef.current ||
+          drawMode === "match" || (menu && now - lastDraw >= 1000 / 15)) {
         renderScene(ctx, active, w, h, dpr, { radar: !isTouchRef.current && !menu, economy: activeQuality === "economy" });
         invalidated = false;
         lastDraw = now;
         lastDrawnGame = active;
+        lastDrawnMode = drawMode;
+        lastDrawnCamera = active.cameraMode;
+        lastDrawnSnapshot = netSnapCountRef.current;
       }
 
       if (active.uiVersion !== lastUiRef.current) {
@@ -940,7 +965,7 @@ export default function SoccerGame({ storageScope, accountActions }: { storageSc
       canvas.removeEventListener("contextlost", onRenderFailure);
       window.removeEventListener("resize", resize);
     };
-  }, [drainEvents, storageScope]);
+  }, [drainEvents, renderFailed, storageScope]);
 
   // ---------- screen transitions ----------
 
@@ -1023,9 +1048,10 @@ export default function SoccerGame({ storageScope, accountActions }: { storageSc
   const attachNetHandlers = useCallback(
     (session: NetSession, isHost: boolean) => {
       session.onMsg = (m) => {
+        if (netRef.current !== session || screenRef.current !== "match") return;
         if (isHost) {
-          if (m.t === "in") applyHeldInput(netPeerInputRef.current, m.d);
-          else if (m.t === "e") applyEdge(netPeerInputRef.current, m.k);
+          if (m.t === "in" && !pausedRef.current) applyHeldInput(netPeerInputRef.current, m.d);
+          else if (m.t === "e" && !pausedRef.current) applyEdge(netPeerInputRef.current, m.k);
           else if (m.t === "ping") session.send({ t: "pong", ts: m.ts });
           else if (m.t === "bye") quitToMenuRef.current?.();
         } else {
@@ -1049,7 +1075,7 @@ export default function SoccerGame({ storageScope, accountActions }: { storageSc
         }
       };
       session.onClose = () => {
-        if (screenRef.current === "match") quitToMenuRef.current?.();
+        if (netRef.current === session && screenRef.current === "match") quitToMenuRef.current?.();
       };
     },
     [drainEvents, setPausedBoth],
@@ -1139,7 +1165,7 @@ export default function SoccerGame({ storageScope, accountActions }: { storageSc
 
   const netCleanup = useCallback(() => {
     if (netRef.current) {
-      netRef.current.onClose = () => {};
+      netRef.current.onMsg = netRef.current.onClose = () => {};
       netRef.current.close();
       netRef.current = null;
     }
@@ -1155,18 +1181,26 @@ export default function SoccerGame({ storageScope, accountActions }: { storageSc
       if (introTimerRef.current !== null) window.clearTimeout(introTimerRef.current);
       const net = netRef.current;
       if (net) {
-        net.onClose = () => {};
+        net.onMsg = net.onClose = () => {};
         net.close();
         netRef.current = null;
       }
     };
   }, []);
 
+  useEffect(() => {
+    if (!renderFailed) return;
+    resetInputs();
+    audioRef.current?.dispose();
+    if (introTimerRef.current !== null) window.clearTimeout(introTimerRef.current);
+    netCleanup();
+  }, [netCleanup, renderFailed, resetInputs]);
+
   const netRematch = useCallback(() => {
     const s = netRef.current;
-    if (!s) return;
+    if (!s || s.role !== "host") return;
     const cfg = netMatchCfg();
-    s.send({ t: "start", cfg });
+    if (!s.send({ t: "start", cfg })) return;
     const g = createGame({
       home: cfg.home,
       away: cfg.away,
@@ -1331,7 +1365,7 @@ export default function SoccerGame({ storageScope, accountActions }: { storageSc
   const quitToMenu = useCallback(() => {
     audioRef.current?.uiClick();
     audioRef.current?.setRain(false);
-    audioRef.current?.crowdIntensity(0);
+    audioRef.current?.silenceCrowd();
     if (netRef.current) {
       try {
         netRef.current.send({ t: "bye" });
@@ -1421,6 +1455,7 @@ export default function SoccerGame({ storageScope, accountActions }: { storageSc
     return { text: "DRAW", color: "#e2e8f0", sub: activeCupMatch ? "Knockout tie — penalties await!" : "Honours even" };
   };
 
+  const localHasBall = netInfo && !netInfo.isHost ? hud?.p2HasBall : hud?.p1HasBall;
   const isDraw = hud != null && hud.scoreHome === hud.scoreAway;
 
   return (
@@ -1734,7 +1769,7 @@ export default function SoccerGame({ storageScope, accountActions }: { storageSc
           {/* Desktop compact control hints */}
           {!isTouch && !hud.inReplay && (
             <div className="pointer-events-none absolute bottom-3 left-1/2 z-10 hidden -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-full border border-white/10 bg-slate-950/55 px-3.5 py-1 text-[10.5px] font-semibold text-white/70 backdrop-blur-sm xl:flex">
-              {hud.twoPlayer ? (
+              {hud.twoPlayer && !netInfo ? (
                 <>
                   <span className="text-yellow-300 font-black">P1</span>
                   <span>WASD · F Pass · G Shoot · H Thru · E Tackle</span>
@@ -1749,7 +1784,7 @@ export default function SoccerGame({ storageScope, accountActions }: { storageSc
                   <span className="flex items-center gap-1"><span className="kbd">Space</span> Pass</span>
                   <span className="flex items-center gap-1"><span className="kbd">K</span> Shoot</span>
                   <span className="flex items-center gap-1"><span className="kbd">L</span> Thru/Cross</span>
-                  <span className="flex items-center gap-1"><span className="kbd">E</span> {hud.p1HasBall ? "Skill" : "Tackle"}</span>
+                  <span className="flex items-center gap-1"><span className="kbd">E</span> {localHasBall ? "Skill" : "Tackle"}</span>
                   <span className="flex items-center gap-1"><span className="kbd">Q</span> Switch</span>
                 </>
               )}
@@ -1772,10 +1807,10 @@ export default function SoccerGame({ storageScope, accountActions }: { storageSc
                   }}
                 />
                 <TouchButton
-                  label={hud.p1HasBall ? "SKILL" : "TACKLE"}
+                  label={localHasBall ? "SKILL" : "TACKLE"}
                   small
                   className={`absolute bottom-[66px] right-[128px] h-[54px] w-[54px] ${
-                    hud.p1HasBall
+                    localHasBall
                       ? "bg-gradient-to-b from-cyan-400 to-teal-600"
                       : "bg-gradient-to-b from-orange-400 to-orange-600"
                   }`}
@@ -1805,9 +1840,11 @@ export default function SoccerGame({ storageScope, accountActions }: { storageSc
                     input1Ref.current.shootHeld = true;
                   }}
                   onUp={() => {
-                    input1Ref.current.shootHeld = false;
-                    input1Ref.current.shootReleaseQueued = true;
+                    const input = input1Ref.current;
+                    if (input.shootHeld) input.shootReleaseQueued = true;
+                    input.shootHeld = false;
                   }}
+                  onCancel={() => { input1Ref.current.shootHeld = false; }}
                 />
               </div>
             </>

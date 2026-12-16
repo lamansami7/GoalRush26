@@ -113,6 +113,7 @@ try {
     await writeFile(`test/shots/${name}.png`, Buffer.from(data, 'base64'));
   };
 
+  await command('Page.enable');
   await command('Runtime.enable');
   await command('Network.enable');
   await command('Network.setBlockedURLs', { urls: ['https://fonts.googleapis.com/*', 'https://fonts.gstatic.com/*'] });
@@ -121,7 +122,7 @@ try {
     const fill = async (selector, value) => {
       const field = `document.querySelector(${JSON.stringify(selector)})`;
       await waitFor(`!!${field}`, selector);
-      await evaluate(`${field}.focus()`);
+      await evaluate(`${field}.focus(); ${field}.select()`);
       await command('Input.insertText', { text: value });
     };
     await waitFor(text('Create your account'), 'account gate');
@@ -131,20 +132,35 @@ try {
     await click('CREATE ACCOUNT');
     await waitFor(text('Check your email to confirm your account.'), 'unverified signup notice');
     assert.equal(await evaluate('document.querySelector(".game-canvas") === null'), true);
+    const confirmation = new URL(authFixture.state.confirmationRedirect);
+    assert.equal(confirmation.origin, new URL(url).origin);
+    confirmation.searchParams.set('fixture', 'expired');
+    confirmation.hash = 'error=access_denied&error_code=otp_expired';
+    await command('Page.navigate', { url: confirmation.href });
+    await waitFor(text('This email confirmation link could not be verified.'), 'expired email confirmation notice');
+    await click('Continue');
+    await waitFor(text('Create your account'), 'the signup page after a failed callback');
+    confirmation.searchParams.set('fixture', 'confirmed');
+    confirmation.hash = authFixture.confirmationHash;
+    await command('Page.navigate', { url: confirmation.href });
+    await waitFor(text('CHAMPIONSHIP EDITION'), 'the match menu after email confirmation');
+    await click('Sign out');
     await click('Already have an account? Sign in');
     await click('Forgot password?');
+    await fill('#account-email', 'player@example.test');
     await click('SEND RESET LINK');
     await waitFor(text('a password reset link has been sent'), 'password reset notice');
     const recovery = new URL(authFixture.state.resetRedirect);
     assert.equal(recovery.origin, new URL(url).origin);
     assert.equal(recovery.searchParams.get('account'), 'recover');
 
-    await command('Page.navigate', { url: recovery.href });
+    const invalidRecovery = new URL(recovery);
+    invalidRecovery.searchParams.set('fixture', 'invalid');
+    await command('Page.navigate', { url: invalidRecovery.href });
     await waitFor(text('This password reset link could not be verified.'), 'invalid link feedback');
     assert.equal(await evaluate('document.querySelector("#new-password") === null'), true);
     recovery.hash = authFixture.recoveryHash;
     // Full navigation, as when the link is opened from an email.
-    await command('Page.navigate', { url: 'about:blank' });
     await command('Page.navigate', { url: recovery.href });
     await waitFor(text('Create a new password'), 'the verified reset form');
     await fill('#new-password', 'new-pass-456');
@@ -156,16 +172,19 @@ try {
     await waitFor(text('CHAMPIONSHIP EDITION'), 'the game after recovery');
     await click('Sign out');
     await waitFor(text('Create your account'), 'the account gate after signing out');
-    assert.equal(authFixture.state.logouts, 1);
+    assert.equal(authFixture.state.logouts, 2);
     await click('Already have an account? Sign in');
     await fill('#account-email', 'player@example.test');
+    await fill('#account-password', 'old-pass-123');
+    await click('SIGN IN');
+    await waitFor(text('Invalid login credentials'), 'the old password to be rejected');
     await fill('#account-password', 'new-pass-456');
     await click('SIGN IN');
     await waitFor(text('CHAMPIONSHIP EDITION'), 'sign-in with the new password');
     await command('Page.reload');
     await waitFor(text('CHAMPIONSHIP EDITION'), 'session restoration after reload');
     assert.deepEqual(browserErrors, []);
-    console.log('Browser auth contract passed: signup gate, reset request, invalid/recovery callback, update, sign-out, sign-in and reload.');
+    console.log('Browser auth contract passed: signup gate, confirmation success and expiry, reset request, invalid/recovery callback, update, sign-out, old-password rejection, sign-in and reload.');
   } else {
     await waitFor(text('CHAMPIONSHIP EDITION'), 'the main menu');
     await waitFor(`(() => { const c = document.querySelector('.game-canvas');
@@ -191,6 +210,11 @@ try {
     await shot('react-match');
     await press('p', 'KeyP');
     await waitFor(text('RESUME'), 'pause controls');
+    const clock = `document.querySelector('[aria-label="Match clock"]').textContent.trim()`;
+    const pausedClock = await evaluate(clock);
+    await press('k', 'KeyK');
+    await delay(450);
+    assert.equal(await evaluate(clock), pausedClock, 'the paused clock remains frozen');
     await click('RESUME');
     await waitFor(`!(${text('RESUME')})`, 'resumed play');
     await press('Escape', 'Escape');
@@ -206,6 +230,8 @@ try {
     const pickerFits = `[...document.querySelectorAll('button[aria-label^="Next "]')].every(b => b.getBoundingClientRect().right <= innerWidth)`;
     assert.ok(await evaluate(pickerFits), 'club navigation fits within the mobile viewport');
     await shot('react-mobile-menu');
+    await evaluate(`document.querySelector('.game-canvas').dispatchEvent(new Event('contextlost'))`);
+    await waitFor(text('The browser could not draw the pitch.'), 'render-failure recovery controls');
     assert.deepEqual(browserErrors, []);
     console.log('Browser smoke passed: painted menu, bounded canvas, keyboard focus, kickoff, pause/resume, return and mobile layout.');
   }

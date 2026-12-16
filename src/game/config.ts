@@ -990,6 +990,7 @@ export interface HudSnapshot {
   p1Num: number;
   p1Stamina: number;
   p1HasBall: boolean;
+  p2HasBall: boolean;
   p2Name: string;
   p2Num: number;
   p2Stamina: number;

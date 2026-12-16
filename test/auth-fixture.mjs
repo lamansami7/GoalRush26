@@ -10,7 +10,7 @@ export async function startAuthFixture() {
     created_at: '2026-01-01T00:00:00Z', user_metadata: {}, app_metadata: {},
   };
   const session = { access_token: 'fixture-access-token', refresh_token: 'fixture-refresh-token', token_type: 'bearer', expires_in: 3600 };
-  const state = { resetRedirect: null, password: 'old-pass-123', updates: 0, logouts: 0 };
+  const state = { confirmationRedirect: null, resetRedirect: null, password: 'old-pass-123', updates: 0, logouts: 0 };
   const api = createServer(async (req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Headers', '*');
@@ -25,7 +25,9 @@ export async function startAuthFixture() {
     const requiresUser = ['/auth/v1/user', '/auth/v1/logout'].includes(url.pathname);
     if (requiresUser && req.headers.authorization !== `Bearer ${session.access_token}`) return send(401, { msg: 'Fixture session missing' });
     if (url.pathname === '/auth/v1/signup') {
-      const { email_confirmed_at: _confirmed, ...unverified } = user;
+      state.confirmationRedirect = url.searchParams.get('redirect_to');
+      const unverified = { ...user };
+      delete unverified.email_confirmed_at;
       return send(200, unverified);
     }
     if (url.pathname === '/auth/v1/recover') {
@@ -52,6 +54,7 @@ export async function startAuthFixture() {
     url: `http://127.0.0.1:${api.address().port}`,
     state,
     recoveryHash: new URLSearchParams({ ...session, type: 'recovery' }).toString(),
+    confirmationHash: new URLSearchParams({ ...session, type: 'signup' }).toString(),
     close: () => new Promise((resolve) => api.close(resolve)),
   };
 }

@@ -1986,7 +1986,7 @@ function handleHumanTeam(g: Game, team: 0 | 1, input: InputState, dt: number) {
       ctrl.lockedAimY = lerp(ctrl.lockedAimY, clamp(input.my, -1, 1) * 0.92, Math.min(1, 12 * dt));
     }
     ctrl.aimPreview = computeAimPreview(p, ctrl.charge, ctrl.lockedAimY);
-  } else if (!kickable) {
+  } else {
     ctrl.charging = false;
     ctrl.charge = 0;
     ctrl.aimPreview = null;
@@ -2755,6 +2755,7 @@ export function buildHud(g: Game): HudSnapshot {
     p1Num: p1?.num ?? 0,
     p1Stamina: p1?.stamina ?? 1,
     p1HasBall: p1 != null && g.ball.ownerId === p1.id,
+    p2HasBall: p2 != null && g.ball.ownerId === p2.id,
     p2Name: p2?.name ?? "",
     p2Num: p2?.num ?? 0,
     p2Stamina: p2?.stamina ?? 1,

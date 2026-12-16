@@ -144,6 +144,12 @@ export class SoundFX {
     }
   }
 
+  silenceCrowd() {
+    if (this.crowdGain && this.ctx) {
+      this.crowdGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.12);
+    }
+  }
+
   /** Raise/lower ambient crowd energy (0..1) and open its bandpass filter. */
   crowdIntensity(v: number) {
     if (this.crowdGain && this.crowdFilter && this.ctx) {

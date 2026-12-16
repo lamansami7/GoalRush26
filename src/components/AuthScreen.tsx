@@ -4,8 +4,8 @@ import { accountCallback } from "../lib/supabase";
 
 type Mode = "signup" | "login" | "forgot";
 
-export default function AuthScreen({ client }: { client: SupabaseClient }) {
-  const [mode, setMode] = useState<Mode>("signup");
+export default function AuthScreen({ client, initialMode = "signup", onBack }: { client: SupabaseClient; initialMode?: Mode; onBack?: () => void }) {
+  const [mode, setMode] = useState<Mode>(initialMode);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [message, setMessage] = useState("");
@@ -150,6 +150,10 @@ export default function AuthScreen({ client }: { client: SupabaseClient }) {
           type="button"
           disabled={loading}
           onClick={() => {
+            if (mode === "forgot" && onBack) {
+              onBack();
+              return;
+            }
             setMode(mode === "forgot" ? "login" : mode === "signup" ? "login" : "signup");
             setPassword("");
             setMessage("");

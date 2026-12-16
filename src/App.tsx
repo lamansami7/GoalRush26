@@ -1,11 +1,15 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import type { Session, SupabaseClient } from "@supabase/supabase-js";
-import { accountCallback, initializeAccounts, isRecoveryLocation } from "./lib/supabase";
+import { accountCallback, initializeAccounts, isRecoveryLocation, recoveryAccessToken } from "./lib/supabase";
 import AuthScreen from "./components/AuthScreen";
 import ResetPasswordScreen from "./components/ResetPasswordScreen";
 
 const SoccerGame = lazy(() => import("./components/SoccerGame"));
 const recoveryLocation = isRecoveryLocation();
+const callbackAccessToken = recoveryAccessToken();
+const callbackUrl = new URL(window.location.href);
+const callbackError = [callbackUrl.searchParams, new URLSearchParams(callbackUrl.hash.slice(1))]
+  .some((params) => params.has("error") || params.has("error_code"));
 const accounts = initializeAccounts();
 
 function Notice({ title, action }: { title: string; action?: { label: string; run: () => void } }) {
@@ -22,7 +26,9 @@ function AccountGame({ client }: { client: SupabaseClient }) {
   const [ready, setReady] = useState(false);
   const [timedOut, setTimedOut] = useState(false);
   const [recoveryLink, setRecoveryLink] = useState(recoveryLocation);
-  const [resetting, setResetting] = useState(false);
+  const [resetUserId, setResetUserId] = useState<string | null>(null);
+  const [requestingNewLink, setRequestingNewLink] = useState(false);
+  const [confirmationFailed, setConfirmationFailed] = useState(callbackError && !recoveryLocation);
   const [signingOut, setSigningOut] = useState(false);
   const [error, setError] = useState("");
 
@@ -33,7 +39,11 @@ function AccountGame({ client }: { client: SupabaseClient }) {
       setReady(true);
       setSession(nextSession);
       // Broadcast auth events from another tab must not change this tab's route.
-      if (event === "PASSWORD_RECOVERY" && recoveryLocation) setResetting(true);
+      if (event === "PASSWORD_RECOVERY" && callbackAccessToken && nextSession?.access_token === callbackAccessToken) {
+        setResetUserId(nextSession.user.id);
+      } else if (event === "SIGNED_OUT") {
+        setResetUserId(null);
+      }
     });
     return () => {
       window.clearTimeout(timeout);
@@ -44,7 +54,7 @@ function AccountGame({ client }: { client: SupabaseClient }) {
   function leaveRecovery() {
     window.history.replaceState(null, "", accountCallback());
     setRecoveryLink(false);
-    setResetting(false);
+    setResetUserId(null);
   }
 
   async function signOut() {
@@ -65,11 +75,22 @@ function AccountGame({ client }: { client: SupabaseClient }) {
       ? <Notice title="The account service is taking too long to respond." action={{ label: "Retry", run: () => window.location.reload() }} />
       : <Notice title="Checking your account…" />;
   }
-  if (resetting && session) return <ResetPasswordScreen client={client} onDone={leaveRecovery} />;
-  if (recoveryLink || resetting) {
-    return <Notice title="This password reset link could not be verified." action={{ label: "Return to sign in", run: leaveRecovery }} />;
+  if (recoveryLink && session && resetUserId === session.user.id) return <ResetPasswordScreen client={client} onDone={leaveRecovery} />;
+  if (recoveryLink) {
+    return <Notice title="This password reset link could not be verified." action={{ label: "Request a new link", run: () => {
+      leaveRecovery();
+      setRequestingNewLink(true);
+    } }} />;
   }
+  if (confirmationFailed) return <Notice title="This email confirmation link could not be verified. It may have expired or already been used." action={{ label: "Continue", run: () => {
+    window.history.replaceState(null, "", accountCallback());
+    setConfirmationFailed(false);
+  } }} />;
+  if (requestingNewLink) return <AuthScreen client={client} initialMode="forgot" onBack={() => setRequestingNewLink(false)} />;
   if (!session) return <AuthScreen client={client} />;
+  if (!session.user.email_confirmed_at) {
+    return <Notice title={error || "Check your email to confirm your account before playing."} action={{ label: signingOut ? "Signing out…" : "Sign out", run: () => { if (!signingOut) void signOut(); } }} />;
+  }
 
   return (
     <SoccerGame key={session.user.id} storageScope={session.user.id} accountActions={(

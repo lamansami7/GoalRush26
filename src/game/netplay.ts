@@ -23,7 +23,9 @@ import type {
 import { clamp, CY, GOAL } from "./config";
 import { goalFx, spawnDust, spawnSpark } from "./engine";
 
-const CODE_PREFIX = "GR26A.";
+const CODE_PREFIX = "GR26B.";
+const CHANNEL_LABEL = "gr26-reliable";
+const STREAM_BACKLOG = 32 * 1024;
 
 const RTC_CONFIG: RTCConfiguration = {
   iceServers: [
@@ -82,6 +84,8 @@ export interface Snapshot {
   ball: [number, number, number, number, number, number, number, 0 | 1];
   pl: number[]; // 14 players x 20 fields flattened
   ctrl: [number, number];
+  ownerId: number | null;
+  charge: [number | null, number | null];
   nr: [0 | 1, number, number, number] | null; // net ripple
   toast: Toast | null;
   com: [string, number];
@@ -144,6 +148,8 @@ export function buildSnapshot(g: Game, evs: GameEvent[]): Snapshot {
     ball: [r1(b.x), r1(b.y), r1(b.z), r1(b.vx), r1(b.vy), r1(b.vz), r2(b.rot), b.perfectShot ? 1 : 0],
     pl,
     ctrl: [g.ctrl[0].controlledId, g.ctrl[1].controlledId],
+    ownerId: b.ownerId,
+    charge: [g.ctrl[0].charging ? r2(g.ctrl[0].charge) : null, g.ctrl[1].charging ? r2(g.ctrl[1].charge) : null],
     nr: g.netRipple ? [g.netRipple.team, r2(g.netRipple.amp), r1(g.netRipple.impactY), r2(g.netRipple.t)] : null,
     toast: g.toast ? { ...g.toast } : null,
     com: [g.commentary, r1(g.commentaryT)],
@@ -201,7 +207,7 @@ export function applySnapshot(g: Game, s: Snapshot) {
   b.vz = s.ball[5];
   b.rot = s.ball[6];
   b.perfectShot = s.ball[7] === 1;
-  b.ownerId = null;
+  b.ownerId = s.ownerId;
 
   const F = 20;
   for (let i = 0; i < g.players.length; i++) {
@@ -234,8 +240,10 @@ export function applySnapshot(g: Game, s: Snapshot) {
 
   g.ctrl[0].controlledId = s.ctrl[0];
   g.ctrl[1].controlledId = s.ctrl[1];
-  g.ctrl[0].charging = false;
-  g.ctrl[1].charging = false;
+  g.ctrl[0].charging = s.charge[0] !== null;
+  g.ctrl[1].charging = s.charge[1] !== null;
+  g.ctrl[0].charge = s.charge[0] ?? 0;
+  g.ctrl[1].charge = s.charge[1] ?? 0;
   g.ctrl[0].aimPreview = null;
   g.ctrl[1].aimPreview = null;
 
@@ -334,14 +342,13 @@ export type NetStatus = "idle" | "preparing" | "awaiting-reply" | "awaiting-conn
 function waitForIce(pc: RTCPeerConnection, timeoutMs = 3000): Promise<void> {
   return new Promise((resolve) => {
     if (pc.iceGatheringState === "complete") return resolve();
-    const to = setTimeout(() => resolve(), timeoutMs);
-    const check = () => {
-      if (pc.iceGatheringState === "complete") {
-        clearTimeout(to);
-        pc.removeEventListener("icegatheringstatechange", check);
-        resolve();
-      }
+    const done = () => {
+      clearTimeout(to);
+      pc.removeEventListener("icegatheringstatechange", check);
+      resolve();
     };
+    const check = () => { if (pc.iceGatheringState === "complete") done(); };
+    const to = setTimeout(done, timeoutMs);
     pc.addEventListener("icegatheringstatechange", check);
   });
 }
@@ -352,7 +359,8 @@ function encode(obj: unknown): string {
 
 function decode(code: string): { s: RTCSessionDescriptionInit; n?: string } {
   const raw = code.trim();
-  const body = raw.startsWith(CODE_PREFIX) ? raw.slice(CODE_PREFIX.length) : raw;
+  if (!raw.startsWith(CODE_PREFIX)) throw new Error("Invalid or older invite code. Both players need the same game version.");
+  const body = raw.slice(CODE_PREFIX.length);
   const json = decompressFromEncodedURIComponent(body);
   if (!json) throw new Error("That code could not be read. Check it was copied completely.");
   return JSON.parse(json);
@@ -382,10 +390,14 @@ export class NetSession {
       }
     };
     if (role === "host") {
-      this.dc = this.pc.createDataChannel("gr26", { ordered: false, maxRetransmits: 0 });
+      this.dc = this.pc.createDataChannel(CHANNEL_LABEL, { ordered: true });
       this.wireChannel(this.dc);
     } else {
       this.pc.ondatachannel = (ev) => {
+        if (this.dc || ev.channel.label !== CHANNEL_LABEL) {
+          ev.channel.close();
+          return;
+        }
         this.dc = ev.channel;
         this.wireChannel(ev.channel);
       };
@@ -410,6 +422,7 @@ export class NetSession {
       if (this.status !== "error") this.fail("Connection closed");
     };
     dc.onmessage = (ev) => {
+      if (this.status !== "connected" || this.dc !== dc) return;
       let m: NetMsg;
       try {
         m = JSON.parse(typeof ev.data === "string" ? ev.data : new TextDecoder().decode(ev.data)) as NetMsg;
@@ -417,7 +430,8 @@ export class NetSession {
         return; // malformed payload — ignore
       }
       try {
-        if (m.t === "hello" && m.name) this.peerName = m.name;
+        if (!m || typeof m !== "object") return;
+        if (m.t === "hello" && typeof m.name === "string") this.peerName = m.name.slice(0, 24);
         this.onMsg(m);
       } catch (err) {
         console.error("[netplay] handler error:", err);
@@ -440,7 +454,7 @@ export class NetSession {
     const { s, n } = decode(code);
     if (n) this.peerName = n;
     await this.pc.setRemoteDescription(s);
-    this.setStatus("awaiting-connect");
+    if (this.status === "awaiting-reply") this.setStatus("awaiting-connect");
   }
 
   /** GUEST step 1: accept host invite, return the reply code. */
@@ -452,53 +466,56 @@ export class NetSession {
     const answer = await this.pc.createAnswer();
     await this.pc.setLocalDescription(answer);
     await waitForIce(this.pc);
-    this.setStatus("awaiting-connect");
+    if (this.status === "preparing") this.setStatus("awaiting-connect");
     return encode({ s: this.pc.localDescription, n: this.myName });
   }
 
-  send(m: NetMsg) {
-    const data = JSON.stringify(m);
-    if (this.dc && this.dc.readyState === "open") {
+  send(m: NetMsg): boolean {
+    if (this.status === "closed" || this.status === "error") return false;
+    const replaceable = m.t === "snap" || m.t === "in";
+    if (this.dc?.readyState === "open") {
+      if (replaceable && this.dc.bufferedAmount > STREAM_BACKLOG) return false;
       try {
-        this.dc.send(data);
+        this.dc.send(JSON.stringify(m));
+        return true;
       } catch {
-        /* drop */
+        return false;
       }
-    } else {
-      if (this.sendQueue.length < 30) this.sendQueue.push(data);
     }
+    if (!replaceable && this.sendQueue.length < 30) {
+      this.sendQueue.push(JSON.stringify(m));
+      return true;
+    }
+    return false;
   }
 
   fail(reason: string) {
     if (this.status === "closed" || this.status === "error") return;
-    this.setStatus("error");
     this.errorReason = reason;
+    this.setStatus("error");
+    this.releaseTransport();
     this.onClose();
-    try {
-      this.dc?.close();
-      this.pc.close();
-    } catch {
-      /* ignore */
-    }
   }
 
   errorReason = "";
 
-  close() {
-    this.setStatus("closed");
-    try {
-      this.send({ t: "bye" });
-    } catch {
-      /* ignore */
+  private releaseTransport() {
+    this.sendQueue = [];
+    this.pc.onconnectionstatechange = null;
+    this.pc.ondatachannel = null;
+    const dc = this.dc;
+    this.dc = null;
+    if (dc) {
+      dc.onmessage = dc.onopen = dc.onclose = null;
+      dc.close();
     }
-    setTimeout(() => {
-      try {
-        this.dc?.close();
-        this.pc.close();
-      } catch {
-        /* ignore */
-      }
-    }, 120);
+    this.pc.close();
+  }
+
+  close() {
+    if (this.status === "closed" || this.status === "error") return;
+    this.setStatus("closed");
+    this.releaseTransport();
   }
 }
 
