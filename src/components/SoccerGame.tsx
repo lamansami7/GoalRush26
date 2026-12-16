@@ -71,6 +71,8 @@ import TournamentBracket, { getNextPlayerMatch } from "./TournamentBracket";
 import ClubhouseScreen from "./ClubhouseScreen";
 import NetplayScreen from "./NetplayScreen";
 
+import type { ProgressEvent } from "../lib/account";
+
 type Screen = "menu" | "cup" | "match" | "penalties" | "clubhouse" | "netplay";
 
 const CUP_STORAGE_KEY = "goalrush26_cups_won";
@@ -327,7 +329,10 @@ function DualStat({
 
 // ----------------------------- main component -----------------------------
 
-export default function SoccerGame({ storageScope, accountActions }: { storageScope?: string; accountActions?: ReactNode }) {
+export default function SoccerGame({ storageScope, accountActions, cloudTrophies, onProgress }: {
+  storageScope?: string; accountActions?: ReactNode; cloudTrophies?: number;
+  onProgress?: (event: ProgressEvent) => void;
+}) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [renderFailed, setRenderFailed] = useState(false);
@@ -345,6 +350,7 @@ export default function SoccerGame({ storageScope, accountActions }: { storageSc
     try { localStorage.setItem("goalrush26_graphics", value); } catch { /* preferences are optional */ }
   };
   const gameRef = useRef<Game | null>(null);
+  const cloudRecordedRef = useRef(new WeakSet<Game>());
   const penRef = useRef<PenaltyState | null>(null);
   const input1Ref = useRef<InputState>(createInput());
   const input2Ref = useRef<InputState>(createInput());
@@ -361,6 +367,7 @@ export default function SoccerGame({ storageScope, accountActions }: { storageSc
   const [hud, setHud] = useState<HudSnapshot | null>(null);
   const [penHud, setPenHud] = useState<PenaltyHud | null>(null);
   const [cup, setCup] = useState<TournamentState | null>(null);
+  const cupAwardId = useRef<string | null>(null);
   const [activeCupMatch, setActiveCupMatch] = useState<CupMatch | null>(null);
   const [pendingTieScore, setPendingTieScore] = useState<[number, number] | null>(null);
   const [cupsWon, setCupsWon] = useState<number>(() => {
@@ -905,6 +912,14 @@ export default function SoccerGame({ storageScope, accountActions }: { storageSc
         }
       }
 
+      // Save local single-player results once per match. Peer matches are not
+      // trusted for account stats; there is no authoritative online service.
+      if (onProgress && screenRef.current === "match" && !g.attract && !g.twoPlayer && !np &&
+          g.phase === "fulltime" && !cloudRecordedRef.current.has(g)) {
+        cloudRecordedRef.current.add(g);
+        onProgress({ id: crypto.randomUUID(), kind: "match", scored: g.stats.goals[0], conceded: g.stats.goals[1] });
+      }
+
       // Clubhouse: record a friend-match result once at full-time
       if (
         screenRef.current === "match" &&
@@ -965,7 +980,7 @@ export default function SoccerGame({ storageScope, accountActions }: { storageSc
       canvas.removeEventListener("contextlost", onRenderFailure);
       window.removeEventListener("resize", resize);
     };
-  }, [drainEvents, renderFailed, storageScope]);
+  }, [drainEvents, onProgress, renderFailed, storageScope]);
 
   // ---------- screen transitions ----------
 
@@ -1294,6 +1309,7 @@ export default function SoccerGame({ storageScope, accountActions }: { storageSc
     if (config.mode === "cup") {
       audioRef.current?.uiClick();
       const t = createTournament(config.home);
+      cupAwardId.current = onProgress ? crypto.randomUUID() : null;
       setCup(t);
       setActiveCupMatch(null);
       setPendingTieScore(null);
@@ -1312,7 +1328,7 @@ export default function SoccerGame({ storageScope, accountActions }: { storageSc
       setPendingTieScore(null);
       launchMatch(config.home, config.away, config.mode === "2p");
     }
-  }, [config, launchMatch, launchPenalties]);
+  }, [config, launchMatch, launchPenalties, onProgress]);
 
   const handlePlayCupMatch = useCallback(() => {
     if (!cup) return;
@@ -1340,7 +1356,9 @@ export default function SoccerGame({ storageScope, accountActions }: { storageSc
           ? activeCupMatch.awayIdx
           : activeCupMatch.homeIdx;
       const updated = advanceTournament(cup, activeCupMatch.id, sh, sa, winnerIdx, ph, pa);
-      if (updated.championIdx === cup.playerTeamIdx) {
+      if (updated.championIdx === cup.playerTeamIdx && onProgress && cupAwardId.current) {
+        onProgress({ id: cupAwardId.current, kind: "trophy", scored: 0, conceded: 0 });
+      } else if (updated.championIdx === cup.playerTeamIdx && !onProgress) {
         setCupsWon((prev) => {
           const next = prev + 1;
           try {
@@ -1359,7 +1377,7 @@ export default function SoccerGame({ storageScope, accountActions }: { storageSc
       setScreen("cup");
       screenRef.current = "cup";
     },
-    [cup, activeCupMatch, storageScope],
+    [cup, activeCupMatch, onProgress, storageScope],
   );
 
   const quitToMenu = useCallback(() => {
@@ -1478,7 +1496,7 @@ export default function SoccerGame({ storageScope, accountActions }: { storageSc
           config={config}
           setConfig={setConfig}
           onStart={handleMenuStart}
-          cupsWon={cupsWon}
+          cupsWon={cloudTrophies ?? cupsWon}
           onOpenClubhouse={() => {
             audioRef.current?.uiClick();
             setScreen("clubhouse");

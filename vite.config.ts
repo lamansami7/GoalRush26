@@ -1,16 +1,22 @@
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig, loadEnv } from "vite";
+import { accountBackend, accountMiddleware } from "./server/accounts.mjs";
 
-export default defineConfig(({ mode }) => {
-  const { VITE_SUPABASE_PUBLISHABLE_KEY: key } = loadEnv(mode, process.cwd(), "VITE_SUPABASE_");
-  if (key && !/^sb_publishable_[\w-]+$/.test(key)) {
-    throw new Error("VITE_SUPABASE_PUBLISHABLE_KEY must be a browser-safe Supabase publishable key.");
-  }
-
+export default defineConfig(({ mode, command }) => {
+  const env = loadEnv(mode, process.cwd(), "SUPABASE_");
   return {
     base: "./",
-    plugins: [react(), tailwindcss()],
+    envPrefix: "GR26_PUBLIC_",
+    plugins: [react(), tailwindcss(), {
+      name: "goalrush-account-api",
+      configureServer(server) {
+        if (command === "serve") server.middlewares.use(accountMiddleware(accountBackend(env), { secure: false }));
+      },
+      configurePreviewServer(server) {
+        server.middlewares.use(accountMiddleware(accountBackend(env), { secure: false }));
+      },
+    }],
     server: { host: "127.0.0.1" },
     preview: { host: "127.0.0.1" },
   };

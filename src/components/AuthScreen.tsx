@@ -1,172 +1,62 @@
 import { useState, type FormEvent } from "react";
-import type { SupabaseClient } from "@supabase/supabase-js";
-import { accountCallback } from "../lib/supabase";
+import { accountRequest, type PlayerProfile } from "../lib/account";
 
-type Mode = "signup" | "login" | "forgot";
-
-export default function AuthScreen({ client, initialMode = "signup", onBack }: { client: SupabaseClient; initialMode?: Mode; onBack?: () => void }) {
-  const [mode, setMode] = useState<Mode>(initialMode);
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [message, setMessage] = useState("");
+export default function AuthScreen({ onSignedIn }: { onSignedIn: (profile: PlayerProfile) => void }) {
+  const [signup, setSignup] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
 
-  async function handleSubmit(e: FormEvent) {
-    e.preventDefault();
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    const username = String(fields.get("username") ?? "").trim();
+    const password = String(fields.get("password") ?? "");
+    const confirmation = String(fields.get("confirmation") ?? "");
+    setError("");
+    if (!/^[A-Za-z0-9_]{3,20}$/.test(username)) return setError("Use 3–20 letters, numbers or underscores.");
+    if (new TextEncoder().encode(password).length > 72) return setError("Use at most 72 password bytes; some characters use more than one byte.");
+    if (signup && Array.from(password).length < 12) return setError("Use at least 12 password characters.");
+    if (signup && password !== confirmation) return setError("Passwords do not match.");
     setLoading(true);
-    setMessage("");
-
     try {
-      if (mode === "forgot") {
-        const { error } = await client.auth.resetPasswordForEmail(
-          email,
-          { redirectTo: accountCallback(true) }
-        );
-
-        if (error) throw error;
-
-        setMessage(
-          "If an account exists for this email, a password reset link has been sent."
-        );
-      } else if (mode === "signup") {
-        const { data, error } = await client.auth.signUp({
-          email,
-          password,
-          options: {
-            emailRedirectTo: accountCallback(),
-          },
-        });
-
-        if (error) throw error;
-
-        setMessage(
-          data.session
-            ? "Account created successfully!"
-            : "Check your email to confirm your account."
-        );
-      } else {
-        const { error } = await client.auth.signInWithPassword({
-          email,
-          password,
-        });
-
-        if (error) throw error;
-      }
+      const { profile } = await accountRequest<{ profile: PlayerProfile }>(signup ? "signup" : "login", { username, password, ...(signup ? { confirmation } : {}) });
+      onSignedIn(profile);
     } catch (error) {
-      setMessage(
-        error instanceof Error ? error.message : "Something went wrong."
-      );
+      setError(error instanceof Error ? error.message : "Try again in a moment.");
     } finally {
       setLoading(false);
     }
   }
 
+  const field = "mb-4 block w-full rounded-xl border border-white/20 bg-black/35 px-3 py-2.5 text-white focus:border-emerald-400";
   return (
-    <main className="flex h-dvh items-start justify-center overflow-auto sm:items-center bg-[#030d09] p-5 text-white">
-      <form
-        onSubmit={handleSubmit}
-        className="w-full max-w-md rounded-3xl border border-emerald-400/20 bg-[#071a12] p-8 shadow-2xl"
-      >
-        <h1 className="text-center text-4xl font-black text-emerald-400">
-          GOAL RUSH 26
-        </h1>
-
-        <p className="mb-8 mt-2 text-center text-sm text-white/50">
-          Your football journey starts here.
-        </p>
-
-        <h2 className="mb-5 text-2xl font-bold">
-          {mode === "signup"
-            ? "Create your account"
-            : mode === "login"
-              ? "Welcome back"
-              : "Forgot your password?"}
-        </h2>
-
-        <label htmlFor="account-email" className="mb-2 block text-sm">Email address</label>
-        <input
-          id="account-email"
-          type="email"
-          autoComplete="email"
-          required
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-          placeholder="you@example.com"
-          className="mb-5 w-full rounded-xl border border-white/10 bg-black/30 p-3 outline-none focus:border-emerald-400"
-        />
-
-        {mode !== "forgot" && (
-          <>
-            <label htmlFor="account-password" className="mb-2 block text-sm">Password</label>
-            <input
-              id="account-password"
-              type="password"
-              autoComplete={mode === "login" ? "current-password" : "new-password"}
-              required
-              minLength={mode === "signup" ? 8 : undefined}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder={mode === "signup" ? "At least 8 characters" : undefined}
-              className="mb-5 w-full rounded-xl border border-white/10 bg-black/30 p-3 outline-none focus:border-emerald-400"
-            />
-          </>
-        )}
-
-        {mode === "login" && (
-          <button
-            type="button"
-            disabled={loading}
-            onClick={() => {
-              setMode("forgot");
-              setPassword("");
-              setMessage("");
-            }}
-            className="mb-5 block text-sm text-emerald-400 hover:text-emerald-300"
-          >
-            Forgot password?
-          </button>
-        )}
-
-        {message && (
-          <p role="status" className="mb-4 text-sm text-emerald-300">
-            {message}
-          </p>
-        )}
-
-        <button
-          disabled={loading}
-          className="w-full rounded-xl bg-emerald-500 p-3 font-bold text-black hover:bg-emerald-400 disabled:opacity-50"
-        >
-          {loading
-            ? "PLEASE WAIT..."
-            : mode === "signup"
-              ? "CREATE ACCOUNT"
-              : mode === "login"
-                ? "SIGN IN"
-                : "SEND RESET LINK"}
+    <main className="h-dvh overflow-auto bg-[radial-gradient(ellipse_at_top,#145a39,#061510_60%,#030b08)] px-4 py-8 text-white">
+      <div className="mx-auto w-full max-w-md rounded-3xl border border-emerald-400/25 bg-[#081b13] p-5 shadow-2xl sm:p-8">
+        <p className="text-xs font-bold tracking-[0.25em] text-emerald-300">PLAYER TUNNEL</p>
+        <h1 className="font-display mt-2 text-5xl leading-none">GOAL RUSH 26</h1>
+        <h2 className="mt-6 text-xl font-bold">{signup ? "Create your account" : "Sign in to play"}</h2>
+        <p className="mt-1 text-sm text-white/65">Your club, stats and trophies follow your account.</p>
+        <form key={String(signup)} className="mt-5" onSubmit={handleSubmit}>
+          <fieldset disabled={loading}>
+            <label htmlFor="username" className="mb-1 block text-sm font-bold">Username</label>
+            <input id="username" name="username" autoComplete="username" autoCapitalize="none" spellCheck={false} required aria-describedby="username-help" className={field} />
+            <p id="username-help" className="-mt-2 mb-4 text-xs text-white/65">3–20 letters, numbers or underscores. Case doesn’t matter.</p>
+            <label htmlFor="password" className="mb-1 block text-sm font-bold">Password</label>
+            <input id="password" name="password" type="password" autoComplete={signup ? "new-password" : "current-password"} required className={field} />
+            {signup && <>
+              <label htmlFor="confirmation" className="mb-1 block text-sm font-bold">Confirm password</label>
+              <input id="confirmation" name="confirmation" type="password" autoComplete="new-password" required className={field} />
+              <p className="mb-4 text-sm text-amber-200/90">Use at least 12 characters. Save your password in a password manager: there is no self-service reset.</p>
+            </>}
+            {error && <p role="alert" className="mb-3 text-sm text-rose-300">{error}</p>}
+            <button className="w-full rounded-xl bg-emerald-400 p-3 font-bold text-black disabled:opacity-55">{loading ? "Working…" : signup ? "Create account" : "Sign in"}</button>
+          </fieldset>
+        </form>
+        <button type="button" disabled={loading} onClick={() => { setSignup(!signup); setError(""); }} className="mt-4 text-sm font-bold text-emerald-300 underline">
+          {signup ? "Back to sign in" : "New player? Create an account"}
         </button>
-
-        <button
-          type="button"
-          disabled={loading}
-          onClick={() => {
-            if (mode === "forgot" && onBack) {
-              onBack();
-              return;
-            }
-            setMode(mode === "forgot" ? "login" : mode === "signup" ? "login" : "signup");
-            setPassword("");
-            setMessage("");
-          }}
-          className="mt-5 w-full text-sm text-white/60 hover:text-emerald-300"
-        >
-          {mode === "forgot"
-            ? "Back to sign in"
-            : mode === "signup"
-              ? "Already have an account? Sign in"
-              : "New player? Create an account"}
-        </button>
-      </form>
+        {!signup && <details className="mt-5 text-sm text-white/70"><summary className="cursor-pointer">Forgot your password?</summary><p className="mt-2">Check your password manager. Username-only accounts have no recovery inbox, so we can’t securely reset a forgotten password.</p></details>}
+      </div>
     </main>
   );
 }
