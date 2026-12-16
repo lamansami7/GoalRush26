@@ -139,6 +139,12 @@ export function accountMiddleware(backend, { origin, secure = true, trustedProxy
         if (!await backend.attempt(hash(`${action}:${address}`), action === 'signup' ? 8 : 30)) {
           throw new RequestError(429, 'Too many attempts. Try again later.');
         }
+        // Account-level limit: caps distributed password guessing against one
+        // name, which a per-source limit alone cannot see. The bucket key is a
+        // hash so usernames never reach the rate-limit table in readable form.
+        if (action === 'login' && !await backend.attempt(hash(`login-account:${username}`), 10)) {
+          throw new RequestError(429, 'Too many attempts. Try again later.');
+        }
         const profile = await backend[action === 'signup' ? 'register' : 'authenticate'](username, password);
         if (!profile) throw new RequestError(action === 'signup' ? 409 : 401, action === 'signup' ? 'That username is taken.' : 'Username or password is incorrect.');
         const session = randomBytes(32).toString('base64url');
