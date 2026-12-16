@@ -36,8 +36,20 @@ body {
   letter-spacing: 0.045em;
 }
 
-canvas {
+.game-stage {
+  position: relative;
+  width: 100%;
+  height: 100dvh;
+  overflow: hidden;
+  background: #030a07;
+}
+
+.game-canvas {
+  position: absolute;
+  inset: 0;
   display: block;
+  width: 100%;
+  height: 100%;
   touch-action: none;
 }
 

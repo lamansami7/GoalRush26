@@ -2,7 +2,7 @@
 // Goal Rush 26 — Sleek Broadcast Menu Screen
 // ============================================================
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import {
   CameraMode,
   DIFFICULTY,
@@ -10,6 +10,7 @@ import {
   FORMATIONS,
   FormationId,
   GameMode,
+  type GraphicsQuality,
   MatchConfig,
   TEAMS,
   WEATHER_PRESETS,
@@ -24,12 +25,16 @@ interface Props {
   onStart: () => void;
   cupsWon: number;
   onOpenClubhouse: () => void;
+  accountActions?: ReactNode;
+  graphics: GraphicsQuality;
+  onChangeGraphics: (value: GraphicsQuality) => void;
+  onToggleSound: () => void;
 }
 
 const MODES: { id: GameMode; label: string; tag: string }[] = [
   { id: "quick", label: "QUICK MATCH", tag: "1P vs AI" },
-  { id: "2p", label: "LOCAL VS", tag: "2 Players" },
-  { id: "cup", label: "CHAMPIONSHIP", tag: "8-Team Cup" },
+  { id: "2p", label: "LOCAL VS", tag: "Shared keyboard" },
+  { id: "cup", label: "CUP", tag: "8-team knockout" },
   { id: "penalties", label: "PENALTIES", tag: "Shootout" },
   { id: "online", label: "ONLINE", tag: "Friend Match" },
 ];
@@ -75,8 +80,19 @@ function FormationMini({ id, active }: { id: FormationId; active: boolean }) {
   );
 }
 
-export default function MenuScreen({ config, setConfig, onStart, cupsWon, onOpenClubhouse }: Props) {
+export default function MenuScreen({ config, setConfig, onStart, cupsWon, onOpenClubhouse, accountActions, graphics, onChangeGraphics, onToggleSound }: Props) {
   const [showControls, setShowControls] = useState(false);
+  const [fullscreenError, setFullscreenError] = useState("");
+
+  async function toggleFullscreen() {
+    setFullscreenError("");
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await document.documentElement.requestFullscreen();
+    } catch {
+      setFullscreenError("This browser could not switch fullscreen mode.");
+    }
+  }
   const home = TEAMS[config.home] ?? TEAMS[0];
   const away = TEAMS[config.away] ?? TEAMS[1];
   const [homeKit, awayKit] = resolveKits(home, away);
@@ -118,7 +134,7 @@ export default function MenuScreen({ config, setConfig, onStart, cupsWon, onOpen
     }
 
     return (
-      <div className="flex flex-col rounded-2xl border border-white/12 bg-slate-950/55 p-3.5 sm:p-4">
+      <div className="flex min-w-0 flex-col rounded-2xl border border-white/12 bg-slate-950/55 p-3.5 sm:p-4">
         <div className="mb-2 flex items-center justify-between">
           <span className="flex items-center gap-1.5 text-[10px] font-black tracking-[0.24em] text-white/65">
             <span
@@ -144,8 +160,8 @@ export default function MenuScreen({ config, setConfig, onStart, cupsWon, onOpen
 
           <div className="flex min-w-0 flex-1 items-center justify-center gap-3">
             <ClubCrest team={team} size={54} className="shrink-0 drop-shadow-[0_6px_14px_rgba(0,0,0,0.5)]" />
-            <div className="min-w-0 text-left">
-              <div className="truncate font-display text-3xl leading-none text-white sm:text-4xl">{team.name}</div>
+            <div className="min-w-0 flex-1 text-left">
+              <div className="font-display text-lg leading-tight text-white sm:text-xl xl:text-2xl">{team.name}</div>
               <div className="mt-0.5 flex items-center gap-1.5">
                 <span className="text-[10px] font-bold tracking-widest text-white/45">{team.city.toUpperCase()}</span>
                 {kit.isAway && (
@@ -155,13 +171,13 @@ export default function MenuScreen({ config, setConfig, onStart, cupsWon, onOpen
                 )}
               </div>
             </div>
-            <ShirtIcon
+            <div className="hidden shrink-0 xl:block"><ShirtIcon
               primary={kit.primary}
               secondary={kit.secondary}
               pattern={kit.pattern}
               num={which === "home" ? 9 : 10}
               size={38}
-            />
+            /></div>
           </div>
 
           <button
@@ -192,7 +208,7 @@ export default function MenuScreen({ config, setConfig, onStart, cupsWon, onOpen
                 onClick={() => setConfig({ ...config, [which]: i })}
                 title={t.name}
                 data-selected={active}
-                className={`team-card flex items-center justify-center rounded-lg border p-1 ${
+                className={`team-card flex min-w-0 items-center justify-center rounded-lg border p-1 [&>svg]:max-w-full ${
                   active ? "border-yellow-400 bg-yellow-400/15" : "border-white/10 bg-white/[0.03] opacity-70 hover:opacity-100"
                 }`}
               >
@@ -215,14 +231,14 @@ export default function MenuScreen({ config, setConfig, onStart, cupsWon, onOpen
           : "KICK OFF";
 
   return (
-    <div className="absolute inset-0 z-20 overflow-y-auto overscroll-contain bg-gradient-to-b from-[#030d09]/85 via-[#04120c]/58 to-[#020906]/92 nice-scroll">
+    <div className="absolute inset-0 z-20 overflow-x-hidden overflow-y-auto overscroll-contain bg-gradient-to-b from-[#030d09]/85 via-[#04120c]/58 to-[#020906]/92 nice-scroll">
       <div className="mx-auto flex min-h-full w-full max-w-5xl flex-col items-center justify-center px-3 py-4 sm:px-5 sm:py-6">
         {/* Compact hero header */}
-        <div className="flex w-full items-center justify-center gap-3">
+        <div className="flex w-full flex-wrap items-center justify-center gap-3">
           <BallIcon size={46} className="anim-float drop-shadow-[0_8px_20px_rgba(250,204,21,0.35)]" />
           <div className="text-left">
-            <h1 className="title-gradient font-display text-6xl leading-[0.88] sm:text-7xl">GOAL RUSH 26</h1>
-            <p className="mt-0.5 text-[10px] font-black tracking-[0.38em] text-emerald-300/90 sm:text-[11px]">
+            <h1 className="title-gradient font-display text-[clamp(1.85rem,7vw,4.25rem)] leading-none">GOAL RUSH 26</h1>
+            <p className="mt-0.5 text-[10px] font-black tracking-[0.22em] text-emerald-300/90 sm:text-[11px]">
               CHAMPIONSHIP EDITION
             </p>
           </div>
@@ -240,19 +256,22 @@ export default function MenuScreen({ config, setConfig, onStart, cupsWon, onOpen
           </button>
         </div>
 
+        {accountActions && <div className="mt-3 self-end">{accountActions}</div>}
+
         {/* Main glass card */}
         <div className="anim-card-up mt-4 w-full rounded-[26px] border border-white/12 bg-slate-950/62 p-3.5 shadow-[0_30px_80px_-20px_rgba(0,0,0,0.85)] backdrop-blur-xl sm:p-6">
           {/* Mode selector tabs */}
-          <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-white/10 bg-black/35 p-1.5 sm:grid-cols-5">
+          <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-white/10 bg-black/35 p-1.5 md:grid-cols-5">
             {MODES.map((m) => (
               <button
                 key={m.id}
                 type="button"
                 data-active={config.mode === m.id}
+                aria-pressed={config.mode === m.id}
                 onClick={() => setConfig({ ...config, mode: m.id })}
                 className="seg-btn rounded-xl px-2 py-2 text-center"
               >
-                <span className="font-display block text-xl leading-none tracking-wider text-white sm:text-2xl">
+                <span className="font-display block text-base leading-tight text-white lg:text-lg">
                   {m.label}
                 </span>
                 <span className="mt-0.5 block text-[9px] font-bold tracking-widest text-white/55">{m.tag}</span>
@@ -261,7 +280,7 @@ export default function MenuScreen({ config, setConfig, onStart, cupsWon, onOpen
           </div>
 
           {/* Side-by-side club selector */}
-          <div className="mt-4 grid items-stretch gap-3 md:grid-cols-[1fr_auto_1fr]">
+          <div className="mt-4 grid items-stretch gap-3 md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
             {renderClubPicker("home")}
             <div className="hidden flex-col items-center justify-center px-1 md:flex">
               <span
@@ -386,7 +405,7 @@ export default function MenuScreen({ config, setConfig, onStart, cupsWon, onOpen
             <button
               type="button"
               onClick={onStart}
-              className="btn-kickoff font-display flex w-full items-center justify-center gap-3 rounded-2xl border-b-4 border-green-800 bg-gradient-to-b from-green-400 to-green-600 px-10 py-3.5 text-4xl tracking-[0.16em] text-white transition-transform active:translate-y-0.5 sm:w-auto sm:min-w-[320px] sm:text-5xl"
+              className="btn-kickoff font-display flex w-full items-center justify-center gap-3 rounded-2xl border-b-4 border-green-800 bg-gradient-to-b from-green-400 to-green-600 px-3 py-3.5 text-2xl sm:px-10 tracking-[0.16em] text-white transition-transform active:translate-y-0.5 sm:w-auto sm:min-w-[320px] sm:text-5xl"
             >
               <BallIcon size={30} />
               {ctaLabel}
@@ -399,6 +418,27 @@ export default function MenuScreen({ config, setConfig, onStart, cupsWon, onOpen
               {showControls ? "HIDE CONTROLS" : "CONTROLS"}
             </button>
           </div>
+
+          <details className="mt-4 rounded-2xl border border-white/10 bg-white/[0.04] px-4 py-3">
+            <summary className="cursor-pointer text-sm font-bold">Settings</summary>
+            <div className="mt-3 flex flex-wrap items-center gap-3 text-sm">
+              <label className="flex items-center gap-2">
+                Graphics
+                <select value={graphics} onChange={(e) => onChangeGraphics(e.target.value === "economy" ? "economy" : "balanced")}
+                  className="rounded-lg border border-white/20 bg-slate-950 px-2 py-1.5 text-white">
+                  <option value="economy">Economy</option>
+                  <option value="balanced">Balanced</option>
+                </select>
+              </label>
+              <button type="button" onClick={onToggleSound} aria-pressed={config.sound} className="rounded-lg border border-white/20 px-3 py-1.5">
+                Sound {config.sound ? "on" : "off"}
+              </button>
+              {document.fullscreenEnabled && (
+                <button type="button" onClick={toggleFullscreen} className="rounded-lg border border-white/20 px-3 py-1.5">Toggle fullscreen</button>
+              )}
+              {fullscreenError && <p role="status">{fullscreenError}</p>}
+            </div>
+          </details>
 
           {/* Collapsible Controls Reference */}
           {showControls && (

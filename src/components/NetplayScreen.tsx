@@ -95,10 +95,11 @@ export default function NetplayScreen({ myName, myColor, cfg, onBack, onConnecte
     if (sessionRef.current) {
       if (startedRef.current) {
         // Match has started — hand the session off to the game; do NOT close it.
+        sessionRef.current.onStatus = sessionRef.current.onOpen = () => {};
         sessionRef.current = null;
         return;
       }
-      sessionRef.current.onClose = () => {};
+      sessionRef.current.onClose = sessionRef.current.onMsg = () => {};
       sessionRef.current.close();
       sessionRef.current = null;
     }
@@ -109,15 +110,17 @@ export default function NetplayScreen({ myName, myColor, cfg, onBack, onConnecte
   const wire = useCallback(
     (s: NetSession, isHost: boolean) => {
       s.onStatus = (st) => {
+        if (sessionRef.current !== s) return;
         setStatus(st);
         if (st === "error") setErrText(s.errorReason || "Connection failed. Swap codes again and retry.");
       };
-      s.onOpen = () => setPeerName(s.peerName);
+      s.onOpen = () => { if (sessionRef.current === s) setPeerName(s.peerName); };
       s.onClose = () => {
         if (!startedRef.current) setStatus((cur) => (cur === "connected" ? "error" : cur));
       };
       s.onMsg = (m) => {
-        if (m.t === "hello") setPeerName(m.name);
+        if (sessionRef.current !== s) return;
+        if (m.t === "hello") setPeerName(s.peerName);
         if (m.t === "start" && !isHost && !startedRef.current) {
           startedRef.current = true;
           onConnected(s, false, m.cfg, s.peerName);
@@ -149,7 +152,7 @@ export default function NetplayScreen({ myName, myColor, cfg, onBack, onConnecte
       sessionRef.current = s;
       wire(s, true);
       const code = await s.createInviteCode();
-      setInviteCode(code);
+      if (sessionRef.current === s) setInviteCode(code);
     } catch (e) {
       setErrText(e instanceof Error ? e.message : "Could not create invite code.");
     }
@@ -179,7 +182,7 @@ export default function NetplayScreen({ myName, myColor, cfg, onBack, onConnecte
       sessionRef.current = s;
       wire(s, false);
       const reply = await s.joinWithInviteCode(hostCodeInput);
-      setReplyCode(reply);
+      if (sessionRef.current === s) setReplyCode(reply);
     } catch (e) {
       setErrText(e instanceof Error ? e.message : "That invite code is invalid.");
     }
@@ -189,8 +192,11 @@ export default function NetplayScreen({ myName, myColor, cfg, onBack, onConnecte
   const hostStart = () => {
     const s = sessionRef.current;
     if (!s || s.status !== "connected") return;
+    if (!s.send({ t: "start", cfg })) {
+      setErrText("Could not start the friend match. Reconnect and try again.");
+      return;
+    }
     startedRef.current = true;
-    s.send({ t: "start", cfg });
     onConnected(s, true, cfg, s.peerName);
   };
 

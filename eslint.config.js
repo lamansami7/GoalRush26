@@ -33,6 +33,8 @@ const nodeGlobals = {
   clearInterval: 'readonly',
   fetch: 'readonly',
   URL: 'readonly',
+  URLSearchParams: 'readonly',
+  AbortController: 'readonly',
   globalThis: 'readonly',
   window: 'readonly',
   document: 'readonly',

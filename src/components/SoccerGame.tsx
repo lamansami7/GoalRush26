@@ -4,11 +4,12 @@
 // Championship Cup, Full Match HUD, and Penalty Shootout HUD.
 // ============================================================
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   CupMatch,
   Game,
   GameEvent,
+  type GraphicsQuality,
   HudSnapshot,
   InputState,
   MatchConfig,
@@ -60,6 +61,7 @@ import {
   createProfile,
   loadProfiles,
   loadRecords,
+  localSaveKey,
   recordResult,
   saveProfiles,
 } from "../game/friends";
@@ -230,6 +232,7 @@ function Joystick({ onVector }: { onVector: (x: number, y: number, active: boole
       }}
       onPointerUp={end}
       onPointerCancel={end}
+      onLostPointerCapture={end}
       onContextMenu={(e) => e.preventDefault()}
     >
       <div className="absolute inset-0 flex items-center justify-center">
@@ -248,12 +251,14 @@ function TouchButton({
   className,
   onDown,
   onUp,
+  onCancel,
   small,
 }: {
   label: string;
   className: string;
   onDown: () => void;
   onUp?: () => void;
+  onCancel?: () => void;
   small?: boolean;
 }) {
   return (
@@ -275,7 +280,8 @@ function TouchButton({
         e.preventDefault();
         onUp?.();
       }}
-      onPointerCancel={() => onUp?.()}
+      onPointerCancel={onCancel}
+      onLostPointerCapture={onCancel}
       onContextMenu={(e) => e.preventDefault()}
     >
       {label}
@@ -321,9 +327,23 @@ function DualStat({
 
 // ----------------------------- main component -----------------------------
 
-export default function SoccerGame() {
+export default function SoccerGame({ storageScope, accountActions }: { storageScope?: string; accountActions?: ReactNode }) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [renderFailed, setRenderFailed] = useState(false);
+  const [graphics, setGraphics] = useState<GraphicsQuality>(() => {
+    try {
+      const saved = localStorage.getItem("goalrush26_graphics");
+      if (saved === "economy" || saved === "balanced") return saved;
+    } catch { /* preferences are optional */ }
+    return navigator.hardwareConcurrency <= 4 ? "economy" : "balanced";
+  });
+  const graphicsRef = useRef(graphics);
+  graphicsRef.current = graphics;
+  const changeGraphics = (value: GraphicsQuality) => {
+    setGraphics(value);
+    try { localStorage.setItem("goalrush26_graphics", value); } catch { /* preferences are optional */ }
+  };
   const gameRef = useRef<Game | null>(null);
   const penRef = useRef<PenaltyState | null>(null);
   const input1Ref = useRef<InputState>(createInput());
@@ -345,7 +365,7 @@ export default function SoccerGame() {
   const [pendingTieScore, setPendingTieScore] = useState<[number, number] | null>(null);
   const [cupsWon, setCupsWon] = useState<number>(() => {
     try {
-      return Number(localStorage.getItem(CUP_STORAGE_KEY) || "0") || 0;
+      return Number(localStorage.getItem(localSaveKey(CUP_STORAGE_KEY, storageScope)) || "0") || 0;
     } catch {
       return 0;
     }
@@ -365,25 +385,25 @@ export default function SoccerGame() {
 
   // ---- Clubhouse (local friend profiles) ----
   const [you, setYou] = useState<FriendProfile | null>(() => {
-    const all = loadProfiles();
+    const all = loadProfiles(storageScope);
     try {
-      const youId = localStorage.getItem(YOU_ID_KEY);
+      const youId = localStorage.getItem(localSaveKey(YOU_ID_KEY, storageScope));
       return all.find((p) => p.id === youId) ?? null;
     } catch {
       return null;
     }
   });
   const [friends, setFriends] = useState<FriendProfile[]>(() => {
-    const all = loadProfiles();
+    const all = loadProfiles(storageScope);
     let youId: string | null = null;
     try {
-      youId = localStorage.getItem(YOU_ID_KEY);
+      youId = localStorage.getItem(localSaveKey(YOU_ID_KEY, storageScope));
     } catch {
       youId = null;
     }
     return all.filter((p) => p.id !== youId);
   });
-  const [records, setRecords] = useState<MatchRecord[]>(() => loadRecords());
+  const [records, setRecords] = useState<MatchRecord[]>(() => loadRecords(storageScope));
 
   // ---- Online friend match ----
   const netRef = useRef<NetSession | null>(null);
@@ -409,10 +429,22 @@ export default function SoccerGame() {
   const lastPenUiRef = useRef(-1);
   const togglePauseRef = useRef<(() => void) | null>(null);
 
+  const keysRef = useRef(new Set<string>());
+  const resetInputs = useCallback(() => {
+    keysRef.current.clear();
+    k1Ref.current = { x: 0, y: 0, shift: false };
+    k2Ref.current = { x: 0, y: 0, shift: false };
+    joyRef.current = { active: false, x: 0, y: 0 };
+    input1Ref.current = createInput();
+    input2Ref.current = createInput();
+  }, []);
   const setPausedBoth = useCallback((v: boolean) => {
+    resetInputs();
+    netPeerInputRef.current = createInput();
     pausedRef.current = v;
     setPaused(v);
-  }, []);
+    if (v) audioRef.current?.silenceCrowd();
+  }, [resetInputs]);
 
   // Touch & orientation detection
   useEffect(() => {
@@ -440,9 +472,13 @@ export default function SoccerGame() {
   }, [isTouch]);
 
   useEffect(() => {
-    if (portrait && screenRef.current === "match") setPausedBoth(true);
     if (!portrait) setPortraitDismissed(false);
-  }, [portrait, setPausedBoth]);
+  }, [portrait]);
+
+  const setMatchPaused = useCallback((paused: boolean) => {
+    setPausedBoth(paused);
+    netRef.current?.send({ t: "pause", v: paused });
+  }, [setPausedBoth]);
 
   const togglePause = useCallback(() => {
     if (screenRef.current !== "match") return;
@@ -451,10 +487,9 @@ export default function SoccerGame() {
     // In online matches only the host can pause (guests are told why).
     if (netRef.current && netRef.current.role !== "host") return;
     const v = !pausedRef.current;
-    setPausedBoth(v);
-    netRef.current?.send({ t: "pause", v });
+    setMatchPaused(v);
     audioRef.current?.uiClick();
-  }, [setPausedBoth]);
+  }, [setMatchPaused]);
   togglePauseRef.current = togglePause;
 
   // Broadcast "MATCH DAY" intro card at each kickoff launch
@@ -480,9 +515,10 @@ export default function SoccerGame() {
 
   // Keyboard listener (handles 1P, 2P local VS, and Penalty Shootout)
   useEffect(() => {
-    const keys = new Set<string>();
+    if (renderFailed) return;
+    const keys = keysRef.current;
     const recompute = () => {
-      const twoP = gameRef.current?.twoPlayer && screenRef.current === "match";
+      const twoP = gameRef.current?.twoPlayer && !netRef.current && screenRef.current === "match";
       let x1 = 0;
       let y1 = 0;
       if (keys.has("KeyA") || (!twoP && keys.has("ArrowLeft"))) x1 -= 1;
@@ -508,12 +544,16 @@ export default function SoccerGame() {
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code === "Tab" || e.code.startsWith("Arrow") || e.code === "Space") e.preventDefault();
+      if ((screenRef.current !== "match" && screenRef.current !== "penalties") || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.code === "Tab") return;
+      const target = e.target instanceof Element ? e.target : null;
+      if (target?.closest("input, select, textarea, [contenteditable]")) return;
+      if ((e.code === "Space" || e.code === "Enter") && target?.closest("button, a")) return;
+      if (e.code.startsWith("Arrow") || e.code === "Space") e.preventDefault();
       if (e.code === "KeyP" || e.code === "Escape") {
         if (!e.repeat) togglePauseRef.current?.();
         return;
       }
-      if (e.repeat) return;
+      if (pausedRef.current || e.repeat) return;
       keys.add(e.code);
 
       // Penalty shootout shortcut
@@ -526,7 +566,7 @@ export default function SoccerGame() {
       }
 
       const g = gameRef.current;
-      const twoP = !!(g?.twoPlayer && screenRef.current === "match");
+      const twoP = !!(g?.twoPlayer && !netRef.current && screenRef.current === "match");
       const i1 = input1Ref.current;
       const i2 = input2Ref.current;
 
@@ -583,6 +623,7 @@ export default function SoccerGame() {
             break;
           case "KeyK":
           case "KeyX":
+            if (!i1.shootHeld) i1.shootReleaseQueued = false;
             i1.shootHeld = true;
             break;
           case "KeyL":
@@ -605,8 +646,8 @@ export default function SoccerGame() {
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
-      keys.delete(e.code);
-      const twoP = !!(gameRef.current?.twoPlayer && screenRef.current === "match");
+      if (!keys.delete(e.code)) return;
+      const twoP = !!(gameRef.current?.twoPlayer && !netRef.current && screenRef.current === "match");
       if (twoP) {
         if (e.code === "KeyG") {
           input1Ref.current.shootHeld = false;
@@ -616,33 +657,31 @@ export default function SoccerGame() {
           input2Ref.current.shootHeld = false;
           input2Ref.current.shootReleaseQueued = true;
         }
-      } else if (e.code === "KeyK" || e.code === "KeyX") {
+      } else if ((e.code === "KeyK" || e.code === "KeyX") && !keys.has("KeyK") && !keys.has("KeyX")) {
+        if (input1Ref.current.shootHeld) input1Ref.current.shootReleaseQueued = true;
         input1Ref.current.shootHeld = false;
-        input1Ref.current.shootReleaseQueued = true;
       }
       recompute();
     };
 
     const onBlur = () => {
-      keys.clear();
-      k1Ref.current = { x: 0, y: 0, shift: false };
-      k2Ref.current = { x: 0, y: 0, shift: false };
-      input1Ref.current.shootHeld = false;
-      input2Ref.current.shootHeld = false;
-      composeMove();
+      resetInputs();
       // Online matches must never auto-pause on blur (the sim streams to a friend).
       if (screenRef.current === "match" && !netRef.current) setPausedBoth(true);
     };
 
+    const onVisibility = () => { if (document.hidden) onBlur(); };
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
     window.addEventListener("blur", onBlur);
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", onBlur);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [composeMove, setPausedBoth]);
+  }, [composeMove, renderFailed, resetInputs, setPausedBoth]);
 
   // Drain synthesized audio events
   const drainEvents = useCallback((events: GameEvent[]) => {
@@ -715,26 +754,40 @@ export default function SoccerGame() {
 
   // Main RAF loop (drives either Match/Attract OR Penalty Shootout)
   useEffect(() => {
+    if (renderFailed) return;
     const canvas = canvasRef.current;
     const stage = stageRef.current;
     if (!canvas || !stage) return;
     const ctx = canvas.getContext("2d");
-    if (!ctx) return;
+    if (!ctx) {
+      setRenderFailed(true);
+      return;
+    }
 
     if (!gameRef.current) gameRef.current = createAttractGame();
 
+    let w = 0;
+    let h = 0;
+    let dpr = 1;
+    let invalidated = true;
+    let activeQuality = graphicsRef.current;
     const resize = () => {
-      const w = stage.clientWidth;
-      const h = stage.clientHeight;
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      canvas.width = Math.max(1, Math.round(w * dpr));
-      canvas.height = Math.max(1, Math.round(h * dpr));
-      canvas.style.width = `${w}px`;
-      canvas.style.height = `${h}px`;
+      w = stage.clientWidth;
+      h = stage.clientHeight;
+      if (!w || !h) return;
+      activeQuality = graphicsRef.current;
+      const economy = activeQuality === "economy";
+      dpr = Math.min(window.devicePixelRatio || 1, economy ? 1 : 1.5, Math.sqrt((economy ? 1_000_000 : 2_000_000) / (w * h)));
+      const pixelWidth = Math.max(1, Math.floor(w * dpr));
+      const pixelHeight = Math.max(1, Math.floor(h * dpr));
+      if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
+      if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
+      invalidated = true;
     };
     resize();
-    const ro = new ResizeObserver(resize);
-    ro.observe(stage);
+    const ro = typeof ResizeObserver === "function" ? new ResizeObserver(resize) : null;
+    ro?.observe(stage);
+    window.addEventListener("resize", resize);
 
     const STEP = 1 / 60;
     let raf = 0;
@@ -742,15 +795,18 @@ export default function SoccerGame() {
     let acc = 0;
     let crowdAcc = 1;
 
-    const frame = (now: number) => {
-      raf = requestAnimationFrame(frame);
+    let lastDraw = -Infinity;
+    let lastDrawnGame: Game | null = null;
+    let lastDrawnMode = "";
+    let lastDrawnCamera = "";
+    let lastDrawnSnapshot = -1;
+    const drawFrame = (now: number) => {
       let dt = (now - last) / 1000;
       last = now;
       if (dt > 0.1) dt = 0.1;
 
-      const w = stage.clientWidth;
-      const h = stage.clientHeight;
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      if (activeQuality !== graphicsRef.current) resize();
+      if (!w || !h) return;
 
       if (screenRef.current === "penalties" && penRef.current) {
         const ps = penRef.current;
@@ -783,14 +839,8 @@ export default function SoccerGame() {
           if (n === 5) acc = 0;
           if (g.events.length) {
             const evs = g.events.splice(0);
+            evOutboxRef.current = evOutboxRef.current.concat(evs).slice(-48);
             drainEvents(evs);
-            evOutboxRef.current.push(...evs);
-          }
-          snapAccRef.current++;
-          if (snapAccRef.current >= 3) {
-            snapAccRef.current = 0;
-            netSentCountRef.current++;
-            np!.send({ t: "snap", s: buildSnapshot(g, evOutboxRef.current.splice(0)) });
           }
           crowdAcc += dt;
           if (crowdAcc >= 0.22) {
@@ -798,12 +848,20 @@ export default function SoccerGame() {
             audioRef.current?.crowdIntensity(clamp(g.crowdExcite, 0, 1));
           }
         }
-      } else if (isNetMatch) {
+        snapAccRef.current += dt;
+        if (snapAccRef.current >= 1 / 20) {
+          snapAccRef.current %= 1 / 20;
+          if (np!.send({ t: "snap", s: buildSnapshot(g, evOutboxRef.current) })) {
+            netSentCountRef.current++;
+            evOutboxRef.current = [];
+          }
+        }
+      } else if (isNetMatch && !pausedRef.current) {
         // ---- ONLINE GUEST: renders streamed snapshots, uploads inputs ----
         guestSendAccRef.current += dt;
         if (guestSendAccRef.current >= 0.04) {
           guestSendAccRef.current = 0;
-          np!.send({ t: "in", d: packInput(input1Ref.current) });
+          const sentHeld = np!.send({ t: "in", d: packInput(input1Ref.current) });
           const i = input1Ref.current;
           const edgeMap: [boolean, EdgeKey, () => void][] = [
             [i.passQueued, "pass", () => (i.passQueued = false)],
@@ -815,10 +873,7 @@ export default function SoccerGame() {
             [i.skipQueued, "skip", () => (i.skipQueued = false)],
           ];
           for (const [flag, key, clear] of edgeMap) {
-            if (flag) {
-              np!.send({ t: "e", k: key });
-              clear();
-            }
+            if (sentHeld && flag && np!.send({ t: "e", k: key })) clear();
           }
         }
         crowdAcc += dt;
@@ -860,7 +915,7 @@ export default function SoccerGame() {
       ) {
         clubRecordedRef.current = true;
         const { p1, p2 } = clubMatchRef.current;
-        const res = recordResult(loadProfiles(), p1.id, p2.id, g.stats.goals[0], g.stats.goals[1], "local");
+        const res = recordResult(loadProfiles(storageScope), p1.id, p2.id, g.stats.goals[0], g.stats.goals[1], "local", storageScope);
         const youId = p1.id;
         setYou(res.profiles.find((p) => p.id === youId) ?? null);
         setFriends(res.profiles.filter((p) => p.id !== youId));
@@ -870,21 +925,47 @@ export default function SoccerGame() {
       prevPhaseRef.current = g.phase;
 
       const active = gameRef.current!;
-      renderScene(ctx, active, w, h, dpr, {
-        radar: !isTouchRef.current && screenRef.current === "match",
-      });
+      const menu = screenRef.current !== "match";
+      const drawMode = menu ? "menu" : pausedRef.current ? "paused" : "match";
+      if (invalidated || active !== lastDrawnGame || drawMode !== lastDrawnMode ||
+          active.cameraMode !== lastDrawnCamera || lastDrawnSnapshot !== netSnapCountRef.current ||
+          drawMode === "match" || (menu && now - lastDraw >= 1000 / 15)) {
+        renderScene(ctx, active, w, h, dpr, { radar: !isTouchRef.current && !menu, economy: activeQuality === "economy" });
+        invalidated = false;
+        lastDraw = now;
+        lastDrawnGame = active;
+        lastDrawnMode = drawMode;
+        lastDrawnCamera = active.cameraMode;
+        lastDrawnSnapshot = netSnapCountRef.current;
+      }
 
       if (active.uiVersion !== lastUiRef.current) {
         lastUiRef.current = active.uiVersion;
         setHud(buildHud(active));
       }
     };
+    const onRenderFailure = () => {
+      cancelAnimationFrame(raf);
+      setRenderFailed(true);
+    };
+    const frame = (now: number) => {
+      try {
+        drawFrame(now);
+        raf = requestAnimationFrame(frame);
+      } catch (error) {
+        console.error("Goal Rush 26 frame failed", error);
+        onRenderFailure();
+      }
+    };
+    canvas.addEventListener("contextlost", onRenderFailure);
     raf = requestAnimationFrame(frame);
     return () => {
       cancelAnimationFrame(raf);
-      ro.disconnect();
+      ro?.disconnect();
+      canvas.removeEventListener("contextlost", onRenderFailure);
+      window.removeEventListener("resize", resize);
     };
-  }, [drainEvents]);
+  }, [drainEvents, renderFailed, storageScope]);
 
   // ---------- screen transitions ----------
 
@@ -901,7 +982,7 @@ export default function SoccerGame() {
         minutes: config.minutes,
         weather: config.weather,
         formation: config.formation,
-        cameraMode: twoP ? "wide" : config.camera,
+        cameraMode: config.camera,
         attract: false,
         twoPlayer: twoP,
         humanTeam: 0,
@@ -919,6 +1000,13 @@ export default function SoccerGame() {
     },
     [config, setPausedBoth, showMatchIntro],
   );
+
+  const restartLocalMatch = (twoPlayer: boolean) => {
+    clubRecordedRef.current = false;
+    prevPhaseRef.current = "";
+    setClubSavedFlash(false);
+    launchMatch(config.home, config.away, twoPlayer);
+  };
 
   const launchPenalties = useCallback(
     (homeIdx: number, awayIdx: number, isTiebreaker: boolean, twoP = false) => {
@@ -960,9 +1048,10 @@ export default function SoccerGame() {
   const attachNetHandlers = useCallback(
     (session: NetSession, isHost: boolean) => {
       session.onMsg = (m) => {
+        if (netRef.current !== session || screenRef.current !== "match") return;
         if (isHost) {
-          if (m.t === "in") applyHeldInput(netPeerInputRef.current, m.d);
-          else if (m.t === "e") applyEdge(netPeerInputRef.current, m.k);
+          if (m.t === "in" && !pausedRef.current) applyHeldInput(netPeerInputRef.current, m.d);
+          else if (m.t === "e" && !pausedRef.current) applyEdge(netPeerInputRef.current, m.k);
           else if (m.t === "ping") session.send({ t: "pong", ts: m.ts });
           else if (m.t === "bye") quitToMenuRef.current?.();
         } else {
@@ -986,7 +1075,7 @@ export default function SoccerGame() {
         }
       };
       session.onClose = () => {
-        if (screenRef.current === "match") quitToMenuRef.current?.();
+        if (netRef.current === session && screenRef.current === "match") quitToMenuRef.current?.();
       };
     },
     [drainEvents, setPausedBoth],
@@ -1076,7 +1165,7 @@ export default function SoccerGame() {
 
   const netCleanup = useCallback(() => {
     if (netRef.current) {
-      netRef.current.onClose = () => {};
+      netRef.current.onMsg = netRef.current.onClose = () => {};
       netRef.current.close();
       netRef.current = null;
     }
@@ -1085,11 +1174,33 @@ export default function SoccerGame() {
     setNetPing(null);
   }, []);
 
+  useEffect(() => {
+    const sound = audioRef.current;
+    return () => {
+      sound?.dispose();
+      if (introTimerRef.current !== null) window.clearTimeout(introTimerRef.current);
+      const net = netRef.current;
+      if (net) {
+        net.onMsg = net.onClose = () => {};
+        net.close();
+        netRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!renderFailed) return;
+    resetInputs();
+    audioRef.current?.dispose();
+    if (introTimerRef.current !== null) window.clearTimeout(introTimerRef.current);
+    netCleanup();
+  }, [netCleanup, renderFailed, resetInputs]);
+
   const netRematch = useCallback(() => {
     const s = netRef.current;
-    if (!s) return;
+    if (!s || s.role !== "host") return;
     const cfg = netMatchCfg();
-    s.send({ t: "start", cfg });
+    if (!s.send({ t: "start", cfg })) return;
     const g = createGame({
       home: cfg.home,
       away: cfg.away,
@@ -1117,13 +1228,13 @@ export default function SoccerGame() {
 
   const persistProfiles = useCallback((youP: FriendProfile | null, friendsP: FriendProfile[]) => {
     const all = youP ? [youP, ...friendsP] : friendsP;
-    saveProfiles(all);
+    saveProfiles(all, storageScope);
     try {
-      if (youP) localStorage.setItem(YOU_ID_KEY, youP.id);
+      if (youP) localStorage.setItem(localSaveKey(YOU_ID_KEY, storageScope), youP.id);
     } catch {
       /* ignore */
     }
-  }, []);
+  }, [storageScope]);
 
   const handleCreateYou = useCallback(
     (p: FriendProfile) => {
@@ -1233,7 +1344,7 @@ export default function SoccerGame() {
         setCupsWon((prev) => {
           const next = prev + 1;
           try {
-            localStorage.setItem(CUP_STORAGE_KEY, String(next));
+            localStorage.setItem(localSaveKey(CUP_STORAGE_KEY, storageScope), String(next));
           } catch {
             /* ignore */
           }
@@ -1248,12 +1359,13 @@ export default function SoccerGame() {
       setScreen("cup");
       screenRef.current = "cup";
     },
-    [cup, activeCupMatch],
+    [cup, activeCupMatch, storageScope],
   );
 
   const quitToMenu = useCallback(() => {
     audioRef.current?.uiClick();
     audioRef.current?.setRain(false);
+    audioRef.current?.silenceCrowd();
     if (netRef.current) {
       try {
         netRef.current.send({ t: "bye" });
@@ -1343,15 +1455,26 @@ export default function SoccerGame() {
     return { text: "DRAW", color: "#e2e8f0", sub: activeCupMatch ? "Knockout tie — penalties await!" : "Honours even" };
   };
 
+  const localHasBall = netInfo && !netInfo.isHost ? hud?.p2HasBall : hud?.p1HasBall;
   const isDraw = hud != null && hud.scoreHome === hud.scoreAway;
 
   return (
-    <div ref={stageRef} className="relative h-[100dvh] w-full select-none overflow-hidden bg-[#030a07]">
-      <canvas ref={canvasRef} onPointerDown={handleCanvasPointerDown} className="absolute inset-0" />
+    <div ref={stageRef} className="game-stage select-none">
+      <canvas ref={canvasRef} onPointerDown={handleCanvasPointerDown} className="game-canvas" aria-label="Football pitch" />
+      {renderFailed && (
+        <div role="alert" className="absolute inset-0 z-[90] grid place-content-center gap-4 bg-[#04130b] p-4 text-center">
+          <p>The browser could not draw the pitch. Reload to try again.</p>
+          <button className="rounded-lg bg-emerald-400 p-3 font-bold text-black" onClick={() => window.location.reload()}>Reload game</button>
+        </div>
+      )}
 
       {/* ======================= MENU ======================= */}
       {screen === "menu" && (
         <MenuScreen
+          accountActions={accountActions}
+          graphics={graphics}
+          onChangeGraphics={changeGraphics}
+          onToggleSound={toggleSound}
           config={config}
           setConfig={setConfig}
           onStart={handleMenuStart}
@@ -1493,7 +1616,7 @@ export default function SoccerGame() {
 
                   {/* 90-minute broadcast clock */}
                   <div className="border-l border-white/12 bg-emerald-950/60 px-2.5 py-1 text-center sm:px-3 short:px-2 short:py-0">
-                    <div className="font-display flex items-baseline justify-center gap-1 text-xl leading-none text-emerald-300 tabular sm:text-2xl short:text-base">
+                    <div aria-label="Match clock" className="font-display flex items-baseline justify-center gap-1 text-xl leading-none text-emerald-300 tabular sm:text-2xl short:text-base">
                       <span>
                         {String(hud.clockMin).padStart(2, "0")}:{String(hud.clockSec).padStart(2, "0")}
                       </span>
@@ -1646,7 +1769,7 @@ export default function SoccerGame() {
           {/* Desktop compact control hints */}
           {!isTouch && !hud.inReplay && (
             <div className="pointer-events-none absolute bottom-3 left-1/2 z-10 hidden -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-full border border-white/10 bg-slate-950/55 px-3.5 py-1 text-[10.5px] font-semibold text-white/70 backdrop-blur-sm xl:flex">
-              {hud.twoPlayer ? (
+              {hud.twoPlayer && !netInfo ? (
                 <>
                   <span className="text-yellow-300 font-black">P1</span>
                   <span>WASD · F Pass · G Shoot · H Thru · E Tackle</span>
@@ -1661,7 +1784,7 @@ export default function SoccerGame() {
                   <span className="flex items-center gap-1"><span className="kbd">Space</span> Pass</span>
                   <span className="flex items-center gap-1"><span className="kbd">K</span> Shoot</span>
                   <span className="flex items-center gap-1"><span className="kbd">L</span> Thru/Cross</span>
-                  <span className="flex items-center gap-1"><span className="kbd">E</span> {hud.p1HasBall ? "Skill" : "Tackle"}</span>
+                  <span className="flex items-center gap-1"><span className="kbd">E</span> {localHasBall ? "Skill" : "Tackle"}</span>
                   <span className="flex items-center gap-1"><span className="kbd">Q</span> Switch</span>
                 </>
               )}
@@ -1684,10 +1807,10 @@ export default function SoccerGame() {
                   }}
                 />
                 <TouchButton
-                  label={hud.p1HasBall ? "SKILL" : "TACKLE"}
+                  label={localHasBall ? "SKILL" : "TACKLE"}
                   small
                   className={`absolute bottom-[66px] right-[128px] h-[54px] w-[54px] ${
-                    hud.p1HasBall
+                    localHasBall
                       ? "bg-gradient-to-b from-cyan-400 to-teal-600"
                       : "bg-gradient-to-b from-orange-400 to-orange-600"
                   }`}
@@ -1717,9 +1840,11 @@ export default function SoccerGame() {
                     input1Ref.current.shootHeld = true;
                   }}
                   onUp={() => {
-                    input1Ref.current.shootHeld = false;
-                    input1Ref.current.shootReleaseQueued = true;
+                    const input = input1Ref.current;
+                    if (input.shootHeld) input.shootReleaseQueued = true;
+                    input.shootHeld = false;
                   }}
+                  onCancel={() => { input1Ref.current.shootHeld = false; }}
                 />
               </div>
             </>
@@ -1753,15 +1878,15 @@ export default function SoccerGame() {
                 <div className="mt-5 space-y-2.5">
                   <button
                     type="button"
-                    onClick={() => setPausedBoth(false)}
+                    onClick={() => setMatchPaused(false)}
                     className="btn-kickoff font-display w-full rounded-2xl border-b-4 border-green-800 bg-gradient-to-b from-green-400 to-green-600 py-3 text-3xl tracking-[0.2em] text-white"
                   >
                     RESUME
                   </button>
-                  {!activeCupMatch && (
+                  {!activeCupMatch && !netInfo && (
                     <button
                       type="button"
-                      onClick={() => launchMatch(config.home, config.away, config.mode === "2p")}
+                      onClick={() => restartLocalMatch(hud.twoPlayer)}
                       className="w-full rounded-2xl border border-white/15 bg-white/10 py-2.5 text-xs font-black tracking-[0.2em] text-white hover:bg-white/15"
                     >
                       RESTART MATCH
@@ -1976,7 +2101,7 @@ export default function SoccerGame() {
                       )}
                       <button
                         type="button"
-                        onClick={() => launchMatch(config.home, config.away, config.mode === "2p")}
+                        onClick={() => restartLocalMatch(hud.twoPlayer)}
                         className="btn-kickoff font-display w-full rounded-2xl border-b-4 border-green-800 bg-gradient-to-b from-green-400 to-green-600 py-3.5 text-3xl tracking-[0.18em] text-white"
                       >
                         REMATCH
@@ -2042,7 +2167,6 @@ export default function SoccerGame() {
                 type="button"
                 onClick={() => {
                   setPortraitDismissed(true);
-                  setPausedBoth(false);
                 }}
                 className="rounded-2xl border border-white/15 bg-white/10 px-6 py-3 text-xs font-black tracking-[0.22em] text-white/80"
               >

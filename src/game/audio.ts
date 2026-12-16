@@ -39,11 +39,23 @@ export class SoundFX {
         this.startCrowd();
         this.startRain();
       }
-      if (this.ctx.state === "suspended") void this.ctx.resume();
+      if (this.ctx.state === "suspended") void this.ctx.resume().catch(() => {});
       this.unlocked = true;
     } catch {
       /* audio unavailable */
     }
+  }
+
+  dispose() {
+    if (this.ctx?.state !== "closed") void this.ctx?.close().catch(() => {});
+    this.ctx = null;
+    this.master = null;
+    this.crowdGain = null;
+    this.crowdFilter = null;
+    this.rainGain = null;
+    this.noiseBuffer = null;
+    this.whiteBuffer = null;
+    this.unlocked = false;
   }
 
   setEnabled(on: boolean) {
@@ -129,6 +141,12 @@ export class SoundFX {
   setRain(active: boolean) {
     if (this.rainGain && this.ctx) {
       this.rainGain.gain.setTargetAtTime(active ? 0.055 : 0, this.ctx.currentTime, 0.4);
+    }
+  }
+
+  silenceCrowd() {
+    if (this.crowdGain && this.ctx) {
+      this.crowdGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.12);
     }
   }
 
