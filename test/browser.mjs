@@ -91,8 +91,13 @@ try {
   const waitFor = async (expression, label) => {
     const deadline = Date.now() + 15000;
     do {
-      const value = await evaluate(expression);
-      if (value) return value;
+      try {
+        const value = await evaluate(expression);
+        if (value) return value;
+      } catch (error) {
+        // A navigation can discard the old execution context during this poll.
+        if (!/Inspected target navigated or closed|Cannot find context|Execution context was destroyed/.test(error.message)) throw error;
+      }
       await delay(100);
     } while (Date.now() < deadline);
     throw new Error(`Browser did not show ${label}. ${browserErrors.join('\n')}`);
