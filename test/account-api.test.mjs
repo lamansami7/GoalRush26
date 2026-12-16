@@ -85,3 +85,19 @@ test('linked accounts keep their identifier; invalid credentials, origin violati
   for (let i = 0; i < 27; i++) await request('login', { username: 'original', password: 'wrong' });
   assert.equal((await request('login', { username: 'original', password: 'old-pass' })).status, 429);
 });
+
+test('password guessing is limited per account, not only per source address', async t => {
+  const { fixture, request } = await run(t);
+  fixture.seed('guarded', 'correct-horse-1234');
+  fixture.seed('bystander', pw);
+  for (let i = 0; i < 10; i++) assert.equal((await request('login', { username: 'guarded', password: `wrong-${i}` })).status, 401);
+  // The source address still has budget, but the account bucket is exhausted:
+  // even the correct password must wait out the window.
+  assert.equal((await request('login', { username: 'guarded', password: 'correct-horse-1234' })).status, 429);
+  // Another name from the same address is unaffected, proving the lock is
+  // keyed to the account rather than the address.
+  assert.equal((await request('login', { username: 'bystander', password: pw })).status, 200);
+  // The limit applies to unknown names too, so 429s never confirm existence.
+  for (let i = 0; i < 10; i++) await request('login', { username: 'ghost_player', password: 'wrong' });
+  assert.equal((await request('login', { username: 'ghost_player', password: 'anything-guess' })).status, 429);
+});
