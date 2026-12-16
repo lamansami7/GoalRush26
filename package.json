@@ -9,10 +9,12 @@
   "scripts": {
     "dev": "vite --config vite.config.ts",
     "build": "vite build --config vite.config.ts",
+    "start": "node --env-file-if-exists=.env.local server/start.mjs",
     "preview": "vite preview --config vite.config.ts",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "node --test 'test/*.test.mjs'",
+    "test:database": "node --test test/account-database.mjs",
     "test:browser": "node test/browser.mjs"
   },
   "dependencies": {
@@ -22,6 +24,7 @@
     "react-dom": "19.2.6"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "0.6.3",
     "@eslint/js": "^10.0.1",
     "@tailwindcss/vite": "4.1.17",
     "@types/node": "22.19.17",

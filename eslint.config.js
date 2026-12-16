@@ -35,6 +35,7 @@ const nodeGlobals = {
   URL: 'readonly',
   URLSearchParams: 'readonly',
   AbortController: 'readonly',
+  AbortSignal: 'readonly',
   globalThis: 'readonly',
   window: 'readonly',
   document: 'readonly',
@@ -67,7 +68,7 @@ export default [
     },
   },
   {
-    files: ['test/**/*.mjs', 'vite.config.js', 'eslint.config.js'],
+    files: ['test/**/*.mjs', 'server/**/*.mjs', 'eslint.config.js'],
     languageOptions: {
       ecmaVersion: 2022,
       sourceType: 'module',

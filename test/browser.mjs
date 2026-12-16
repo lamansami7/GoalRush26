@@ -5,7 +5,9 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'vite';
-import { startAuthFixture } from './auth-fixture.mjs';
+import { makeAccountFixture } from './auth-fixture.mjs';
+import { createGameServer } from '../server/http.mjs';
+import { once } from 'node:events';
 
 // No browser download or sandbox override: use a local Chrome/Chromium executable.
 const browserPath = process.env.CHROME_BIN || 'chromium';
@@ -13,6 +15,7 @@ const profile = await mkdtemp(join(tmpdir(), 'goal-rush-browser-'));
 const controller = new AbortController();
 let server;
 let authFixture;
+let fixtureServer;
 let browser;
 let nextId = 0;
 let pendingText = '';
@@ -24,15 +27,25 @@ try {
   let url = process.env.GOAL_RUSH_URL;
   if (process.env.GOAL_RUSH_AUTH_FIXTURE === '1') {
     assert.ok(!url, 'The auth fixture cannot target an external URL');
-    authFixture = await startAuthFixture();
+    authFixture = makeAccountFixture();
+    authFixture.seed('legacy_player', 'existing-password-1');
   }
   if (!url) {
     // Never use the developer's account service for a local smoke test.
-    process.env.VITE_SUPABASE_URL = authFixture?.url || '';
-    process.env.VITE_SUPABASE_PUBLISHABLE_KEY = authFixture ? 'sb_publishable_local-test' : '';
-    server = await createServer({ server: { host: '127.0.0.1', port: 0 } });
-    await server.listen();
-    url = server.resolvedUrls.local[0];
+    for (const key of ['SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY', 'SUPABASE_SECRET_KEY']) process.env[key] = '';
+    if (authFixture) {
+      fixtureServer = createGameServer(authFixture.backend, { secure: false });
+      fixtureServer.listen(0, '127.0.0.1');
+      await once(fixtureServer, 'listening');
+      url = `http://127.0.0.1:${fixtureServer.address().port}/`;
+      assert.ok((await fetch(url)).ok, 'Run npm run build before the browser account fixture.');
+    } else {
+      server = await createServer({ server: { host: '127.0.0.1', port: 0 } });
+      await server.listen();
+      url = server.resolvedUrls.local[0];
+    }
+    const session = await fetch(new URL('/api/account/session', url));
+    assert.deepEqual(await session.json(), { enabled: Boolean(authFixture), profile: null });
   }
 
   browser = spawn(browserPath, [
@@ -89,7 +102,7 @@ try {
     return response.result.value;
   };
   const waitFor = async (expression, label) => {
-    const deadline = Date.now() + 15000;
+    const deadline = Date.now() + 30000;
     do {
       try {
         const value = await evaluate(expression);
@@ -130,66 +143,46 @@ try {
       await evaluate(`${field}.focus(); ${field}.select()`);
       await command('Input.insertText', { text: value });
     };
-    await waitFor(text('Create your account'), 'account gate');
-    assert.equal(await evaluate('document.querySelector(".game-canvas") === null'), true);
-    await fill('#account-email', 'player@example.test');
-    await fill('#account-password', 'old-pass-123');
-    await click('CREATE ACCOUNT');
-    await waitFor(text('Check your email to confirm your account.'), 'unverified signup notice');
-    assert.equal(await evaluate('document.querySelector(".game-canvas") === null'), true);
-    const confirmation = new URL(authFixture.state.confirmationRedirect);
-    assert.equal(confirmation.origin, new URL(url).origin);
-    confirmation.searchParams.set('fixture', 'expired');
-    confirmation.hash = 'error=access_denied&error_code=otp_expired';
-    await command('Page.navigate', { url: confirmation.href });
-    await waitFor(text('This email confirmation link could not be verified.'), 'expired email confirmation notice');
-    await click('Continue');
-    await waitFor(text('Create your account'), 'the signup page after a failed callback');
-    confirmation.searchParams.set('fixture', 'confirmed');
-    confirmation.hash = authFixture.confirmationHash;
-    await command('Page.navigate', { url: confirmation.href });
-    await waitFor(text('CHAMPIONSHIP EDITION'), 'the match menu after email confirmation');
-    await click('Sign out');
-    await click('Already have an account? Sign in');
-    await click('Forgot password?');
-    await fill('#account-email', 'player@example.test');
-    await click('SEND RESET LINK');
-    await waitFor(text('a password reset link has been sent'), 'password reset notice');
-    const recovery = new URL(authFixture.state.resetRedirect);
-    assert.equal(recovery.origin, new URL(url).origin);
-    assert.equal(recovery.searchParams.get('account'), 'recover');
-
-    const invalidRecovery = new URL(recovery);
-    invalidRecovery.searchParams.set('fixture', 'invalid');
-    await command('Page.navigate', { url: invalidRecovery.href });
-    await waitFor(text('This password reset link could not be verified.'), 'invalid link feedback');
-    assert.equal(await evaluate('document.querySelector("#new-password") === null'), true);
-    recovery.hash = authFixture.recoveryHash;
-    // Full navigation, as when the link is opened from an email.
-    await command('Page.navigate', { url: recovery.href });
-    await waitFor(text('Create a new password'), 'the verified reset form');
-    await fill('#new-password', 'new-pass-456');
-    await fill('#confirm-password', 'new-pass-456');
-    await click('Update password');
-    await waitFor(text('Your password has been updated.'), 'password update confirmation');
-    assert.equal(authFixture.state.updates, 1);
-    await click('Continue');
-    await waitFor(text('CHAMPIONSHIP EDITION'), 'the game after recovery');
-    await click('Sign out');
-    await waitFor(text('Create your account'), 'the account gate after signing out');
-    assert.equal(authFixture.state.logouts, 2);
-    await click('Already have an account? Sign in');
-    await fill('#account-email', 'player@example.test');
-    await fill('#account-password', 'old-pass-123');
-    await click('SIGN IN');
-    await waitFor(text('Invalid login credentials'), 'the old password to be rejected');
-    await fill('#account-password', 'new-pass-456');
-    await click('SIGN IN');
-    await waitFor(text('CHAMPIONSHIP EDITION'), 'sign-in with the new password');
+    await waitFor(text('Sign in to play'), 'account gate');
+    assert.equal(await evaluate('document.querySelector("input[type=email], .game-canvas") === null'), true);
+    await evaluate(`document.querySelector('details').open = true`);
+    await waitFor(text('we can’t securely reset a forgotten password'), 'honest recovery guidance');
+    await click('New player? Create an account');
+    await fill('#username', 'Football_10');
+    await fill('#password', 'match-day-demo-123');
+    await fill('#confirmation', 'not-the-same');
+    await click('Create account');
+    await waitFor(text('Passwords do not match.'), 'password confirmation validation');
+    await fill('#confirmation', 'match-day-demo-123');
+    await click('Create account');
+    await waitFor(text('@football_10'), 'the profile for the new account');
+    assert.equal(await evaluate(`document.cookie.includes('gr26_session')`), false);
+    await evaluate(`document.querySelector('summary').click()`);
+    await evaluate(`document.querySelector('select[name="club"]').value = 'azure'`);
+    await click('Save profile');
+    await waitFor(`document.querySelector('button:disabled') === null`, 'profile save to finish');
     await command('Page.reload');
-    await waitFor(text('CHAMPIONSHIP EDITION'), 'session restoration after reload');
+    await waitFor(text('@football_10'), 'session restoration after reload');
+    assert.equal(await evaluate(`document.querySelector('select[name="club"]').value`), 'azure');
+    await click('Sign out');
+    await click('New player? Create an account');
+    await fill('#username', 'FOOTBALL_10');
+    await fill('#password', 'match-day-demo-123');
+    await fill('#confirmation', 'match-day-demo-123');
+    await click('Create account');
+    await waitFor(text('That username is taken.'), 'duplicate username validation');
+    await click('Back to sign in');
+    await fill('#username', 'legacy_player');
+    await fill('#password', 'wrong-password-1');
+    await click('Sign in');
+    await waitFor(text('Username or password is incorrect.'), 'generic incorrect-password feedback');
+    await fill('#password', 'existing-password-1');
+    await click('Sign in');
+    await waitFor(text('@legacy_player'), 'sign in to an existing linked account');
+    await click('Sign out');
+    await waitFor(text('Sign in to play'), 'account gate after logout');
     assert.deepEqual(browserErrors, []);
-    console.log('Browser auth contract passed: signup gate, confirmation success and expiry, reset request, invalid/recovery callback, update, sign-out, old-password rejection, sign-in and reload.');
+    console.log('Browser account contract passed against the in-memory backend.');
   } else {
     await waitFor(text('CHAMPIONSHIP EDITION'), 'the main menu');
     await waitFor(`(() => { const c = document.querySelector('.game-canvas');
@@ -247,6 +240,6 @@ try {
     await exited;
   }
   await server?.close();
-  await authFixture?.close();
+  if (fixtureServer) await new Promise(resolve => fixtureServer.close(resolve));
   await rm(profile, { force: true, recursive: true, maxRetries: 3 });
 }
