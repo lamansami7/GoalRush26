@@ -3,6 +3,7 @@
 // ============================================================
 
 import { useState, type ReactNode } from "react";
+import type { AudioLevels } from "../game/audioSettings";
 import {
   CameraMode,
   DIFFICULTY,
@@ -29,7 +30,16 @@ interface Props {
   graphics: GraphicsQuality;
   onChangeGraphics: (value: GraphicsQuality) => void;
   onToggleSound: () => void;
+  audioLevels: AudioLevels;
+  onAudioLevelChange: (key: keyof AudioLevels, value: number) => void;
 }
+
+const AUDIO_SLIDERS: { key: keyof AudioLevels; label: string }[] = [
+  { key: "master", label: "Master" },
+  { key: "crowd", label: "Crowd" },
+  { key: "sfx", label: "Effects" },
+  { key: "commentary", label: "Commentary" },
+];
 
 const MODES: { id: GameMode; label: string; tag: string }[] = [
   { id: "quick", label: "QUICK MATCH", tag: "1P vs AI" },
@@ -80,7 +90,7 @@ function FormationMini({ id, active }: { id: FormationId; active: boolean }) {
   );
 }
 
-export default function MenuScreen({ config, setConfig, onStart, cupsWon, onOpenClubhouse, accountActions, graphics, onChangeGraphics, onToggleSound }: Props) {
+export default function MenuScreen({ config, setConfig, onStart, cupsWon, onOpenClubhouse, accountActions, graphics, onChangeGraphics, onToggleSound, audioLevels, onAudioLevelChange }: Props) {
   const [showControls, setShowControls] = useState(false);
   const [fullscreenError, setFullscreenError] = useState("");
 
@@ -433,6 +443,22 @@ export default function MenuScreen({ config, setConfig, onStart, cupsWon, onOpen
               <button type="button" onClick={onToggleSound} aria-pressed={config.sound} className="rounded-lg border border-white/20 px-3 py-1.5">
                 Sound {config.sound ? "on" : "off"}
               </button>
+              {AUDIO_SLIDERS.map(({ key, label }) => (
+                <label key={key} className="flex items-center gap-2">
+                  <span className="w-20 text-white/80">{label}</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={Math.round(audioLevels[key] * 100)}
+                    onChange={(e) => onAudioLevelChange(key, Number(e.target.value) / 100)}
+                    aria-label={`${label} volume`}
+                    className="w-28 accent-yellow-300"
+                  />
+                  <span className="w-9 text-right text-xs tabular-nums text-white/60">{Math.round(audioLevels[key] * 100)}</span>
+                </label>
+              ))}
               {document.fullscreenEnabled && (
                 <button type="button" onClick={toggleFullscreen} className="rounded-lg border border-white/20 px-3 py-1.5">Toggle fullscreen</button>
               )}
