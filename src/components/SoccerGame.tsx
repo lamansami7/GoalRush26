@@ -46,6 +46,27 @@ import {
   stepPenalty,
 } from "../game/penalty";
 import { SoundFX } from "../game/audio";
+import { CommentaryVoice } from "../game/speech";
+import {
+  PRIORITY,
+  createPhraseMemory,
+  eventToCommentary,
+  pickLine,
+  type CommentaryContext,
+  type PhraseMemory,
+} from "../game/commentary";
+import { AUDIO_LEVELS_KEY, parseAudioLevels, setLevel, type AudioLevels } from "../game/audioSettings";
+
+/** Commentary context read from the live game (used only for spoken lines). */
+function commentaryContext(g: Game): CommentaryContext {
+  return {
+    home: g.teams[0].name,
+    away: g.teams[1].name,
+    teamNames: [g.teams[0].name, g.teams[1].name],
+    scoreHome: g.stats.goals[0],
+    scoreAway: g.stats.goals[1],
+  };
+}
 import {
   EdgeKey,
   NetMatchConfig,
@@ -358,6 +379,17 @@ export default function SoccerGame({ storageScope, accountActions, cloudTrophies
   const input2Ref = useRef<InputState>(createInput());
   const audioRef = useRef<SoundFX | null>(null);
   if (!audioRef.current && typeof window !== "undefined") audioRef.current = new SoundFX();
+  const voiceRef = useRef<CommentaryVoice | null>(null);
+  if (!voiceRef.current && typeof window !== "undefined") voiceRef.current = new CommentaryVoice();
+  const phraseMemRef = useRef<PhraseMemory>(createPhraseMemory());
+  const kickoffAnnouncedRef = useRef<unknown>(null);
+  const [audioLevels, setAudioLevels] = useState<AudioLevels>(() => {
+    try {
+      return parseAudioLevels(localStorage.getItem(AUDIO_LEVELS_KEY));
+    } catch {
+      return parseAudioLevels(null);
+    }
+  });
 
   const [screen, setScreen] = useState<Screen>("menu");
   const screenRef = useRef<Screen>("menu");
@@ -452,8 +484,26 @@ export default function SoccerGame({ storageScope, accountActions, cloudTrophies
     netPeerInputRef.current = createInput();
     pausedRef.current = v;
     setPaused(v);
-    if (v) audioRef.current?.silenceCrowd();
+    if (v) {
+      audioRef.current?.silenceCrowd();
+      voiceRef.current?.stop();
+    }
   }, [resetInputs]);
+
+  // Volume levels glide smoothly and persist; mute follows the match sound toggle
+  useEffect(() => {
+    audioRef.current?.setLevels(audioLevels);
+    voiceRef.current?.setVolume(audioLevels.commentary);
+    try {
+      localStorage.setItem(AUDIO_LEVELS_KEY, JSON.stringify(audioLevels));
+    } catch {
+      /* preferences are optional */
+    }
+  }, [audioLevels]);
+  useEffect(() => {
+    audioRef.current?.setEnabled(config.sound);
+    voiceRef.current?.setEnabled(config.sound);
+  }, [config.sound]);
 
   // Touch & orientation detection
   useEffect(() => {
@@ -694,7 +744,7 @@ export default function SoccerGame({ storageScope, accountActions, cloudTrophies
   }, [composeMove, renderFailed, resetInputs, setPausedBoth]);
 
   // Drain synthesized audio events
-  const drainEvents = useCallback((events: GameEvent[]) => {
+  const drainEvents = useCallback((events: GameEvent[], g?: Game | null) => {
     const sfx = audioRef.current;
     if (sfx) {
       for (const e of events) {
@@ -745,7 +795,7 @@ export default function SoccerGame({ storageScope, accountActions, cloudTrophies
             sfx.bounce(e.power ?? 0.4);
             break;
           case "gasp":
-            sfx.gasp(0.7);
+            sfx.groan(0.7);
             break;
           case "card":
             sfx.card();
@@ -759,7 +809,24 @@ export default function SoccerGame({ storageScope, accountActions, cloudTrophies
         }
       }
     }
+    // Spoken commentary: original lines matched to the event (live matches only)
+    const voice = voiceRef.current;
+    if (voice && g && !g.attract) {
+      const ctx = commentaryContext(g);
+      for (const e of events) {
+        const pick = eventToCommentary(e, ctx);
+        if (pick) voice.speak(pickLine(phraseMemRef.current, pick.cat, pick.vars, Math.random), PRIORITY[pick.cat]);
+      }
+    }
     events.length = 0;
+  }, []);
+
+  // Announce kickoff once per new match (identified by its game object)
+  const announceKickoff = useCallback((g: Game) => {
+    if (g.attract || g.half !== 1 || g.phase !== "kickoff" || kickoffAnnouncedRef.current === g) return;
+    kickoffAnnouncedRef.current = g;
+    const vars = { home: g.teams[0].name, away: g.teams[1].name };
+    voiceRef.current?.speak(pickLine(phraseMemRef.current, "kickoff", vars, Math.random), PRIORITY.kickoff);
   }, []);
 
   // Main RAF loop (drives either Match/Attract OR Penalty Shootout)
@@ -835,6 +902,7 @@ export default function SoccerGame({ storageScope, accountActions, cloudTrophies
 
       const np = netRef.current;
       const isNetMatch = np != null && screenRef.current === "match";
+      announceKickoff(g);
 
       if (isNetMatch && np!.role === "host") {
         // ---- ONLINE HOST: authoritative sim, streams snapshots at 20 Hz ----
@@ -850,7 +918,7 @@ export default function SoccerGame({ storageScope, accountActions, cloudTrophies
           if (g.events.length) {
             const evs = g.events.splice(0);
             evOutboxRef.current = evOutboxRef.current.concat(evs).slice(-48);
-            drainEvents(evs);
+            drainEvents(evs, g);
           }
           crowdAcc += dt;
           if (crowdAcc >= 0.22) {
@@ -900,7 +968,7 @@ export default function SoccerGame({ storageScope, accountActions, cloudTrophies
           n++;
         }
         if (n === 5) acc = 0;
-        if (!g.attract) drainEvents(g.events);
+        if (!g.attract) drainEvents(g.events, g);
         else g.events.length = 0;
 
         crowdAcc += dt;
@@ -1079,7 +1147,7 @@ export default function SoccerGame({ storageScope, accountActions, cloudTrophies
             if (g) {
               applySnapshot(g, m.s);
               applyGuestFx(g, m.s.ev);
-              drainEvents(m.s.ev);
+              drainEvents(m.s.ev, g);
             }
           } else if (m.t === "start") {
             launchNetGuestGameRef.current?.(m.cfg, session);
@@ -1210,6 +1278,7 @@ export default function SoccerGame({ storageScope, accountActions, cloudTrophies
     if (!renderFailed) return;
     resetInputs();
     audioRef.current?.dispose();
+    voiceRef.current?.stop();
     if (introTimerRef.current !== null) window.clearTimeout(introTimerRef.current);
     netCleanup();
   }, [netCleanup, renderFailed, resetInputs]);
@@ -1387,6 +1456,7 @@ export default function SoccerGame({ storageScope, accountActions, cloudTrophies
     audioRef.current?.uiClick();
     audioRef.current?.setRain(false);
     audioRef.current?.silenceCrowd();
+    voiceRef.current?.stop();
     if (netRef.current) {
       try {
         netRef.current.send({ t: "bye" });
@@ -1495,6 +1565,8 @@ export default function SoccerGame({ storageScope, accountActions, cloudTrophies
           accountActions={accountActions}
           graphics={graphics}
           onChangeGraphics={changeGraphics}
+          audioLevels={audioLevels}
+          onAudioLevelChange={(key, value) => setAudioLevels((cur) => setLevel(cur, key, value))}
           onToggleSound={toggleSound}
           config={config}
           setConfig={setConfig}
