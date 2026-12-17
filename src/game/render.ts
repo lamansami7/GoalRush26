@@ -46,6 +46,7 @@ import {
   stripeBands,
   type WearTone,
 } from "./pitch";
+import { NET_LOOK, applyNetRipple, netRig, rippleActive, type NetRig } from "./goalnet";
 
 // ----------------------------- color & shape helpers -----------------------------
 
@@ -741,138 +742,186 @@ function drawCornerFlags(ctx: CanvasRenderingContext2D, g: Game) {
   }
 }
 
-// ----------------------------- 3D goals with spring net -----------------------------
+// ----------------------------- goals: frame + spring net -----------------------------
+// Geometry lives in goalnet.ts (shared rig, ripple field). Everything here is
+// drawn from cached rest paths, or from preallocated buffers while the net moves.
 
-function drawGoal(
+interface GoalLook {
+  weather: Weather;
+  economy: boolean;
+  /** 0..1 celebration emphasis for this goal (0 when not scoring) */
+  flash: number;
+}
+
+/** Rest-state Path2D pairs, one per rig (geometry never changes at rest). */
+const restNetPaths = new WeakMap<NetRig, { mesh: Path2D; fill: Path2D }>();
+
+/** Build the diamond-mesh stroke path and panel fill path from node positions. */
+function buildNetPaths(rig: NetRig, live: boolean): { mesh: Path2D; fill: Path2D } {
+  const mesh = new Path2D();
+  const fill = new Path2D();
+  for (const p of rig.panels) {
+    const P = live ? p.work : p.base;
+    const stride = p.nu + 1;
+    const at = (i: number, j: number) => (j * stride + i) * 3;
+    // Two diagonals per cell form the diamond netting
+    for (let j = 0; j < p.nv; j++) {
+      for (let i = 0; i < p.nu; i++) {
+        const a = at(i, j);
+        const b = at(i + 1, j);
+        const c = at(i + 1, j + 1);
+        const d = at(i, j + 1);
+        mesh.moveTo(P[a], P[a + 1] - P[a + 2]);
+        mesh.lineTo(P[c], P[c + 1] - P[c + 2]);
+        mesh.moveTo(P[b], P[b + 1] - P[b + 2]);
+        mesh.lineTo(P[d], P[d + 1] - P[d + 2]);
+      }
+    }
+    // Panel outline (corners in order), used for the translucent fill
+    const c0 = at(0, 0);
+    const c1 = at(p.nu, 0);
+    const c2 = at(p.nu, p.nv);
+    const c3 = at(0, p.nv);
+    fill.moveTo(P[c0], P[c0 + 1] - P[c0 + 2]);
+    fill.lineTo(P[c1], P[c1 + 1] - P[c1 + 2]);
+    fill.lineTo(P[c2], P[c2 + 1] - P[c2 + 2]);
+    fill.lineTo(P[c3], P[c3 + 1] - P[c3 + 2]);
+    fill.closePath();
+  }
+  return { mesh, fill };
+}
+
+function drawGoalBack(
   ctx: CanvasRenderingContext2D,
-  lineX: number,
   dir: 1 | -1,
-  rippleAmp: number,
-  rippleY: number,
-  layer: "back" | "front",
+  lineX: number,
+  amp: number,
+  impactY: number,
+  look: GoalLook,
 ) {
-  const backX = lineX + dir * GOAL.depth;
+  const rig = netRig(dir, look.economy);
+  const L = NET_LOOK[look.weather];
+  const { backX, y1, y2, height: H } = rig;
+
+  // Ground shadow of the net, darkest at the goal line
+  const sg = ctx.createLinearGradient(lineX, 0, backX, 0);
+  sg.addColorStop(0, `rgba(${L.shadowRgb},${L.shadowA})`);
+  sg.addColorStop(1, `rgba(${L.shadowRgb},0)`);
+  ctx.fillStyle = sg;
+  ctx.beginPath();
+  ctx.moveTo(lineX, y1);
+  ctx.lineTo(backX, y1 + 4);
+  ctx.lineTo(backX, y2 + 4);
+  ctx.lineTo(lineX, y2);
+  ctx.closePath();
+  ctx.fill();
+
+  // Rear frame: sits behind the netting, so the mesh overlays it
+  ctx.strokeStyle = "rgba(203,213,225,0.8)";
+  ctx.lineWidth = look.economy ? 2 : 2.5;
+  ctx.beginPath();
+  ctx.moveTo(backX, y1);
+  ctx.lineTo(backX, y1 - H);
+  ctx.lineTo(backX, y2 - H);
+  ctx.lineTo(backX, y2);
+  ctx.moveTo(lineX, y1 - H);
+  ctx.lineTo(backX, y1 - H);
+  ctx.moveTo(lineX, y2 - H);
+  ctx.lineTo(backX, y2 - H);
+  ctx.moveTo(lineX, y1);
+  ctx.lineTo(backX, y1);
+  ctx.moveTo(lineX, y2);
+  ctx.lineTo(backX, y2);
+  ctx.stroke();
+
+  // Netting: rest geometry is cached; while the net moves, rebuild into
+  // the rig's preallocated buffers and draw the live paths.
+  let paths = restNetPaths.get(rig);
+  if (!paths) {
+    paths = buildNetPaths(rig, false);
+    restNetPaths.set(rig, paths);
+  }
+  if (rippleActive(amp)) {
+    applyNetRipple(rig, amp, impactY);
+    paths = buildNetPaths(rig, true);
+  }
+
+  ctx.fillStyle = `rgba(${L.netRgb},${L.panelA})`;
+  ctx.fill(paths.fill);
+  ctx.strokeStyle = `rgba(${L.netRgb},${L.netA})`;
+  ctx.lineWidth = look.economy ? 0.8 : 0.9;
+  ctx.lineCap = "round";
+  ctx.stroke(paths.mesh);
+}
+
+function drawGoalFront(
+  ctx: CanvasRenderingContext2D,
+  dir: 1 | -1,
+  lineX: number,
+  look: GoalLook,
+) {
+  const L = NET_LOOK[look.weather];
   const y1 = CY - GOAL.half;
   const y2 = CY + GOAL.half;
-  const lift = 18; // subtle 3/4 vertical height for crossbar depth
+  const H = GOAL.height;
+  const fa = Math.min(1, L.frameA + look.flash * 0.25);
 
-  const netOffset = (y: number, fracX: number) => {
-    if (Math.abs(rippleAmp) < 0.005) return 0;
-    const dy = (y - rippleY) / (GOAL.half * 0.85);
-    const env = Math.max(0, 1 - dy * dy);
-    return dir * rippleAmp * 26 * env * fracX;
-  };
-
-  if (layer === "back") {
-    // Ground shadow cast by goal frame
-    ctx.fillStyle = "rgba(0,12,6,0.28)";
+  // Posts: ground contact shadow, dark edge, then a shaded white shaft
+  for (const py of [y1, y2]) {
+    ctx.strokeStyle = "rgba(15,23,42,0.32)";
+    ctx.lineWidth = 6.5;
     ctx.beginPath();
-    ctx.moveTo(lineX, y1);
-    ctx.lineTo(backX, y1 + 4);
-    ctx.lineTo(backX, y2 + 4);
-    ctx.lineTo(lineX, y2);
-    ctx.closePath();
+    ctx.moveTo(lineX + dir * 1.5, py - H);
+    ctx.lineTo(lineX + dir * 1.5, py);
+    ctx.stroke();
+
+    const pg = ctx.createLinearGradient(lineX - 3, 0, lineX + 3, 0);
+    pg.addColorStop(0, `rgba(${L.frameRgb},${fa})`);
+    pg.addColorStop(0.45, "rgba(241,245,249,0.97)");
+    pg.addColorStop(1, "rgba(148,163,184,0.97)");
+    ctx.strokeStyle = pg;
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(lineX, py - H);
+    ctx.lineTo(lineX, py);
+    ctx.stroke();
+
+    // Ground contact (where the post meets the pitch)
+    ctx.fillStyle = "rgba(15,23,42,0.45)";
+    ctx.beginPath();
+    ctx.ellipse(lineX, py + 1, 4, 2, 0, 0, Math.PI * 2);
     ctx.fill();
+  }
 
-    // Translucent net backdrop (curved on ripple!)
+  // Crossbar: same thickness and shading as the posts
+  ctx.strokeStyle = "rgba(15,23,42,0.32)";
+  ctx.lineWidth = 6.5;
+  ctx.beginPath();
+  ctx.moveTo(lineX + dir * 1.5, y1 - H);
+  ctx.lineTo(lineX + dir * 1.5, y2 - H);
+  ctx.stroke();
+  const bg = ctx.createLinearGradient(lineX - 3, 0, lineX + 3, 0);
+  bg.addColorStop(0, `rgba(${L.frameRgb},${fa})`);
+  bg.addColorStop(0.45, "rgba(241,245,249,0.97)");
+  bg.addColorStop(1, "rgba(148,163,184,0.97)");
+  ctx.strokeStyle = bg;
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.moveTo(lineX, y1 - H);
+  ctx.lineTo(lineX, y2 - H);
+  ctx.stroke();
+
+  // Wet-surface sheen and celebration emphasis (both cheap line passes)
+  const sheen = L.wet * 0.75 + look.flash * 0.35;
+  if (sheen > 0.01) {
+    ctx.strokeStyle = `rgba(255,255,255,${Math.min(0.9, sheen)})`;
+    ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.moveTo(lineX, y1 - lift);
-    ctx.lineTo(backX, y1 - lift * 0.55);
-    for (let s = 0; s <= 10; s++) {
-      const yy = lerp(y1, y2, s / 10);
-      ctx.lineTo(backX + netOffset(yy, 1), yy - lift * 0.55 * (1 - s / 10));
-    }
-    ctx.lineTo(lineX, y2);
-    ctx.closePath();
-    const ng = ctx.createLinearGradient(lineX, 0, backX, 0);
-    ng.addColorStop(0, "rgba(226,232,240,0.16)");
-    ng.addColorStop(1, "rgba(148,163,184,0.28)");
-    ctx.fillStyle = ng;
-    ctx.fill();
-
-    // Net mesh — vertical strands (curved by ripple)
-    ctx.strokeStyle = "rgba(241,245,249,0.42)";
-    ctx.lineWidth = 1;
-    for (let i = 1; i <= 5; i++) {
-      const f = i / 5;
-      const baseX = lerp(lineX, backX, f);
-      const topLift = lerp(lift, lift * 0.55, f);
-      ctx.beginPath();
-      for (let s = 0; s <= 10; s++) {
-        const yy = lerp(y1, y2, s / 10);
-        const px = baseX + netOffset(yy, f);
-        const py = yy - topLift * (1 - s / 10);
-        if (s === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      }
-      ctx.stroke();
-    }
-    // Horizontal strands
-    const rows = 14;
-    for (let r = 0; r <= rows; r++) {
-      const f = r / rows;
-      const yy = lerp(y1, y2, f);
-      const lY = yy - lift * (1 - f);
-      const bY = yy - lift * 0.55 * (1 - f);
-      const bX = backX + netOffset(yy, 1);
-      ctx.beginPath();
-      ctx.moveTo(lineX, lY);
-      ctx.quadraticCurveTo(lerp(lineX, bX, 0.6), lerp(lY, bY, 0.6), bX, bY);
-      ctx.stroke();
-    }
-
-    // Back stanchions
-    ctx.strokeStyle = "#cbd5e1";
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(backX, y1 - lift * 0.55);
-    ctx.lineTo(backX, y2);
-    ctx.moveTo(lineX, y1 - lift);
-    ctx.lineTo(backX, y1 - lift * 0.55);
-    ctx.moveTo(lineX, y2);
-    ctx.lineTo(backX, y2);
+    ctx.moveTo(lineX - dir * 1.2, y1 - H + 1);
+    ctx.lineTo(lineX - dir * 1.2, y2 - H - 1);
+    ctx.moveTo(lineX - dir * 1.2, y1 - 2);
+    ctx.lineTo(lineX - dir * 1.2, y1 - H + 2);
     ctx.stroke();
-  } else {
-    // Front crossbar + metallic posts (drawn ABOVE ball so ball clearly enters inside!)
-    ctx.strokeStyle = "rgba(0,0,0,0.28)";
-    ctx.lineWidth = 7;
-    ctx.beginPath();
-    ctx.moveTo(lineX + 2, y1 - lift + 2);
-    ctx.lineTo(lineX + 2, y2 - lift * 0.1 + 2);
-    ctx.stroke();
-
-    const fg = ctx.createLinearGradient(lineX - 4, 0, lineX + 4, 0);
-    fg.addColorStop(0, "#ffffff");
-    fg.addColorStop(0.55, "#f1f5f9");
-    fg.addColorStop(1, "#94a3b8");
-    ctx.strokeStyle = fg;
-    ctx.lineWidth = 5.5;
-    ctx.lineCap = "round";
-    ctx.beginPath();
-    ctx.moveTo(lineX, y1 - lift);
-    ctx.lineTo(lineX, y2);
-    ctx.stroke();
-
-    // Post caps
-    for (const [py, pl] of [
-      [y1, lift],
-      [y2, 0],
-    ] as const) {
-      // Vertical post shaft
-      ctx.strokeStyle = "#e2e8f0";
-      ctx.lineWidth = 5.5;
-      ctx.beginPath();
-      ctx.moveTo(lineX, py);
-      ctx.lineTo(lineX, py - pl);
-      ctx.stroke();
-      const pg = ctx.createRadialGradient(lineX - 2, py - pl - 2, 1, lineX, py - pl, GOAL.postR);
-      pg.addColorStop(0, "#ffffff");
-      pg.addColorStop(1, "#94a3b8");
-      ctx.fillStyle = pg;
-      ctx.beginPath();
-      ctx.arc(lineX, py - pl, GOAL.postR, 0, Math.PI * 2);
-      ctx.fill();
-    }
   }
 }
 
@@ -1915,8 +1964,11 @@ export function renderScene(
   }
 
   // Back of goals (nets)
-  drawGoal(ctx, PITCH.left, -1, rAmpL, rYL, "back");
-  drawGoal(ctx, PITCH.right, 1, rAmpR, rYR, "back");
+  const flashOn = !g.replay && g.flashGoal > 0 ? g.flashGoal : 0;
+  const lookL: GoalLook = { weather: g.weather, economy: !!opts.economy, flash: g.goalTeam === 1 ? flashOn : 0 };
+  const lookR: GoalLook = { weather: g.weather, economy: !!opts.economy, flash: g.goalTeam === 0 ? flashOn : 0 };
+  drawGoalBack(ctx, -1, PITCH.left, rAmpL, rYL, lookL);
+  drawGoalBack(ctx, 1, PITCH.right, rAmpR, rYR, lookR);
 
   if (g.replay) {
     const i0 = clamp(Math.floor(g.replay.i), 0, g.replay.frames.length - 1);
@@ -1975,8 +2027,8 @@ export function renderScene(
   }
 
   // Front goal posts & crossbars + corner flags
-  drawGoal(ctx, PITCH.left, -1, rAmpL, rYL, "front");
-  drawGoal(ctx, PITCH.right, 1, rAmpR, rYR, "front");
+  drawGoalFront(ctx, -1, PITCH.left, lookL);
+  drawGoalFront(ctx, 1, PITCH.right, lookR);
   drawCornerFlags(ctx, g);
   drawAtmosphere(ctx, g, opts.economy);
 
