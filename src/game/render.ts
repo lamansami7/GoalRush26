@@ -48,6 +48,7 @@ import {
 } from "./pitch";
 import { NET_LOOK, applyNetRipple, netRig, rippleActive, type NetRig } from "./goalnet";
 import { POSE_LEN, solvePlayerPose, type PoseInput } from "./playerpose";
+import { STAND, TOWERS, aisleXs, standSpectators, tunnelRect } from "./stadium";
 
 // ----------------------------- color & shape helpers -----------------------------
 
@@ -111,80 +112,182 @@ function star(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, ro
   ctx.closePath();
 }
 
-// ----------------------------- deterministic crowd -----------------------------
+// ----------------------------- stadium stands & crowd -----------------------------
+// Layout comes from stadium.ts. Static stands and the full crowd are baked into
+// the cached background; per frame only a small, excitement-scaled subset of
+// spectators raises an arm.
 
-interface Fan {
-  x: number;
-  y: number;
-  side: 0 | 1 | 2 | 3;
-  colorIdx: number;
-  phase: number;
-  skin: string;
+const FAN_SKINS = ["#f2c79b", "#cf8f56", "#7a4a24", "#eeb98c", "#f7d7b5"];
+const SHIRT_PALETTE_NEUTRAL = ["#e2e8f0", "#475569", "#facc15", "#1e3a8a"];
+const HAIR_COLORS = ["#1f2937", "#3f2a1a", "#7c4a1e", "#d6b25e", "#111111", "#8b5a2b"];
+const SEAT_A = "#243247";
+const SEAT_B = "#1a2638";
+
+function bakeStadiumShell(ctx: CanvasRenderingContext2D, weather: Weather) {
+  const sp = STAND.roofH;
+  const rowTop = (r: number) => sp + 10 + r * STAND.rowH - 7;
+  const seatRng = mulberry32(4411);
+
+  // Terrace bands (top, bottom) with alternating row tones + seat speckle
+  for (let r = 0; r < STAND.rows; r++) {
+    const yT = rowTop(r);
+    const yB = WORLD_H - (rowTop(r) + STAND.rowH);
+    for (const y of [yT, yB]) {
+      ctx.fillStyle = r % 2 === 0 ? SEAT_A : SEAT_B;
+      ctx.fillRect(sp, y, WORLD_W - sp * 2, STAND.rowH);
+      ctx.fillStyle = "rgba(255,255,255,0.05)";
+      for (let x = sp + 2; x < WORLD_W - sp; x += 5) {
+        if (seatRng() < 0.5) ctx.fillRect(x, y + 2, 2.4, 2.2);
+      }
+      // Riser line under each row
+      ctx.fillStyle = "rgba(0,0,0,0.3)";
+      ctx.fillRect(sp, y + STAND.rowH - 1, WORLD_W - sp * 2, 1);
+    }
+  }
+  // End terraces
+  for (let c = 0; c < STAND.cols; c++) {
+    const xL = sp + 10 + c * STAND.colW - 7;
+    const xR = WORLD_W - (sp + 10 + c * STAND.colW) - 7;
+    for (const x of [xL, xR]) {
+      ctx.fillStyle = c % 2 === 0 ? SEAT_A : SEAT_B;
+      ctx.fillRect(x, STAND.cornerBox - 8, STAND.colW, WORLD_H - (STAND.cornerBox - 8) * 2);
+      ctx.fillStyle = "rgba(0,0,0,0.3)";
+      ctx.fillRect(x + STAND.colW - 1, STAND.cornerBox - 8, 1, WORLD_H - (STAND.cornerBox - 8) * 2);
+    }
+  }
+
+  // Concourse aisles: dark steps through the top and bottom stands
+  ctx.fillStyle = "#0a111c";
+  for (const ax of aisleXs()) {
+    ctx.fillRect(ax - 2, rowTop(0), 4, rowTop(STAND.rows - 1) + STAND.rowH - rowTop(0));
+    ctx.fillRect(ax - 2, WORLD_H - (rowTop(STAND.rows - 1) + STAND.rowH), 4, rowTop(STAND.rows - 1) + STAND.rowH - rowTop(0));
+  }
+
+  // Tunnel mouth (bottom stand, centred) with a warm inner glow
+  const tun = tunnelRect();
+  ctx.fillStyle = "#05080f";
+  rr(ctx, tun.x, tun.y, tun.w, tun.h, 4);
+  ctx.fill();
+  const tg = ctx.createLinearGradient(0, tun.y, 0, tun.y + tun.h);
+  tg.addColorStop(0, "rgba(253,230,138,0.1)");
+  tg.addColorStop(1, "rgba(253,230,138,0.45)");
+  ctx.fillStyle = tg;
+  rr(ctx, tun.x + 6, tun.y + 4, tun.w - 12, tun.h - 6, 3);
+  ctx.fill();
+  ctx.fillStyle = "#334155";
+  ctx.fillRect(tun.x - 3, tun.y, 3, tun.h);
+  ctx.fillRect(tun.x + tun.w, tun.y, 3, tun.h);
+
+  // Roof canopy on all four edges: slate band, steel struts, lit inner edge
+  const roofGrad = (x0: number, y0: number, x1: number, y1: number) => {
+    const g2 = ctx.createLinearGradient(x0, y0, x1, y1);
+    g2.addColorStop(0, "#0a1120");
+    g2.addColorStop(1, "#1c2a40");
+    return g2;
+  };
+  ctx.fillStyle = roofGrad(0, 0, 0, sp);
+  ctx.fillRect(0, 0, WORLD_W, sp);
+  ctx.fillStyle = roofGrad(0, WORLD_H, 0, WORLD_H - sp);
+  ctx.fillRect(0, WORLD_H - sp, WORLD_W, sp);
+  ctx.fillStyle = roofGrad(0, 0, sp, 0);
+  ctx.fillRect(0, 0, sp, WORLD_H);
+  ctx.fillStyle = roofGrad(WORLD_W, 0, WORLD_W - sp, 0);
+  ctx.fillRect(WORLD_W - sp, 0, sp, WORLD_H);
+  ctx.fillStyle = "rgba(148,163,184,0.18)";
+  for (let x = 0; x < WORLD_W; x += 48) {
+    ctx.fillRect(x, 0, 2, sp);
+    ctx.fillRect(x, WORLD_H - sp, 2, sp);
+  }
+  for (let y = 0; y < WORLD_H; y += 48) {
+    ctx.fillRect(0, y, sp, 2);
+    ctx.fillRect(WORLD_W - sp, y, sp, 2);
+  }
+  ctx.strokeStyle = "rgba(255,255,255,0.14)";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(sp + 0.5, sp + 0.5, WORLD_W - sp * 2 - 1, WORLD_H - sp * 2 - 1);
+
+  // Floodlight towers in the corners
+  const lit = WEATHER_PRESETS[weather].floodlights;
+  for (const tw of TOWERS) {
+    ctx.fillStyle = "#0f172a";
+    ctx.fillRect(tw.x - 2, tw.y - 2, 4, 4);
+    ctx.fillStyle = lit ? "#fef9c3" : "#64748b";
+    for (let i = 0; i < 6; i++) {
+      const lx = tw.x + tw.flipX * (4 + (i % 3) * 5);
+      const ly = tw.y + tw.flipY * (3 + Math.floor(i / 3) * 4);
+      ctx.fillRect(lx - 1.4, ly - 1.4, 2.8, 2.8);
+    }
+  }
 }
 
-let cachedFans: Fan[] | null = null;
-const FAN_SKINS = ["#f2c79b", "#cf8f56", "#7a4a24", "#eeb98c", "#f7d7b5"];
+function bakeCrowd(ctx: CanvasRenderingContext2D, g: Game) {
+  const k0 = g.kits[0].primary;
+  const k1 = g.kits[1].primary;
+  const shirts = [k0, k1, ...SHIRT_PALETTE_NEUTRAL];
+  for (const s of standSpectators()) {
+    // End stands lean toward the home (left) and away (right) colours
+    let shirt = shirts[s.shirt];
+    if (s.side === 2 && s.shirt < 3) shirt = k0;
+    else if (s.side === 3 && s.shirt < 3) shirt = k1;
+    ctx.fillStyle = shirt;
+    rr(ctx, s.x - 3.4, s.y - 3, 6.8, 6, 2);
+    ctx.fill();
+    ctx.fillStyle = FAN_SKINS[s.skin];
+    ctx.beginPath();
+    ctx.arc(s.x, s.y - 5.4, 2.4, 0, Math.PI * 2);
+    ctx.fill();
+    if (s.hair < HAIR_COLORS.length) {
+      ctx.fillStyle = HAIR_COLORS[s.hair];
+      ctx.beginPath();
+      ctx.arc(s.x, s.y - 5.4, 2.4, Math.PI * 1.05, Math.PI * 1.95);
+      ctx.fill();
+    }
+  }
+}
 
-function getFans(): Fan[] {
-  if (cachedFans) return cachedFans;
-  const fans: Fan[] = [];
-  let seed = 1337;
-  const rand = () => {
-    seed = (seed * 16807) % 2147483647;
-    return (seed - 1) / 2147483646;
-  };
-  // Top & bottom grandstands (rows of spectators)
-  for (let row = 0; row < 4; row++) {
-    const yTop = 10 + row * 14;
-    const yBot = WORLD_H - 12 - row * 14;
-    for (let x = 24; x < WORLD_W - 20; x += 11 + (row % 2) * 2) {
-      if (rand() < 0.14) continue;
-      fans.push({
-        x: x + (rand() - 0.5) * 4,
-        y: yTop + (rand() - 0.5) * 2,
-        side: 0,
-        colorIdx: Math.floor(rand() * 8),
-        phase: rand() * Math.PI * 2,
-        skin: FAN_SKINS[Math.floor(rand() * FAN_SKINS.length)],
-      });
-      if (rand() < 0.86) {
-        fans.push({
-          x: x + (rand() - 0.5) * 4,
-          y: yBot + (rand() - 0.5) * 2,
-          side: 1,
-          colorIdx: Math.floor(rand() * 8),
-          phase: rand() * Math.PI * 2,
-          skin: FAN_SKINS[Math.floor(rand() * FAN_SKINS.length)],
-        });
-      }
-    }
+/** Per-frame: a few spectators raise an arm; more when the crowd is excited. */
+function drawCrowd(ctx: CanvasRenderingContext2D, g: Game, economy: boolean) {
+  const sp = standSpectators();
+  const ex = clamp(g.crowdExcite, 0, 1);
+  const stride = economy ? 14 : Math.max(3, 6 - Math.round(ex * 3));
+  const t = g.time;
+  ctx.fillStyle = "#e8b48a";
+  for (let i = 0; i < sp.length; i += stride) {
+    const s = sp[i];
+    const wave = Math.sin(t * (2.6 + ex * 3.2) + s.phase + s.x * 0.01);
+    if (wave < 0.45 - ex * 0.3) continue;
+    const side = i & 1 ? 1 : -1;
+    ctx.fillRect(s.x + side * 3.4 - 0.9, s.y - 9.6, 1.8, 4.8);
   }
-  // Left & right end stands (behind goals)
-  for (let col = 0; col < 3; col++) {
-    const xL = 12 + col * 14;
-    const xR = WORLD_W - 14 - col * 14;
-    for (let y = 70; y < WORLD_H - 68; y += 12) {
-      if (rand() < 0.18) continue;
-      fans.push({
-        x: xL + (rand() - 0.5) * 3,
-        y: y + (rand() - 0.5) * 3,
-        side: 2,
-        colorIdx: Math.floor(rand() * 8),
-        phase: rand() * Math.PI * 2,
-        skin: FAN_SKINS[Math.floor(rand() * FAN_SKINS.length)],
-      });
-      fans.push({
-        x: xR + (rand() - 0.5) * 3,
-        y: y + (rand() - 0.5) * 3,
-        side: 3,
-        colorIdx: Math.floor(rand() * 8),
-        phase: rand() * Math.PI * 2,
-        skin: FAN_SKINS[Math.floor(rand() * FAN_SKINS.length)],
-      });
-    }
+}
+
+// Floodlight glow, baked once per (weather, quality) and blended per frame.
+const glowCache = new Map<string, HTMLCanvasElement>();
+function floodGlow(weather: Weather): HTMLCanvasElement {
+  const key = weather;
+  const hit = glowCache.get(key);
+  if (hit) return hit;
+  const cv = document.createElement("canvas");
+  cv.width = WORLD_W;
+  cv.height = WORLD_H;
+  const ctx = cv.getContext("2d")!;
+  const warm = weather === "sunset";
+  const corners = [
+    [0, 0],
+    [WORLD_W, 0],
+    [0, WORLD_H],
+    [WORLD_W, WORLD_H],
+  ];
+  for (const [lx, ly] of corners) {
+    const lg = ctx.createRadialGradient(lx, ly, 10, lx, ly, 520);
+    lg.addColorStop(0, warm ? "rgba(255,210,150,0.22)" : "rgba(225,242,255,0.2)");
+    lg.addColorStop(0.5, warm ? "rgba(255,180,120,0.06)" : "rgba(180,220,255,0.05)");
+    lg.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = lg;
+    ctx.fillRect(0, 0, WORLD_W, WORLD_H);
   }
-  cachedFans = fans;
-  return fans;
+  glowCache.set(key, cv);
+  return cv;
 }
 
 // ----------------------------- baked background -----------------------------
@@ -354,13 +457,9 @@ function buildBackground(g: Game, economy = false): HTMLCanvasElement {
   ctx.fillStyle = surround;
   ctx.fillRect(0, 0, WORLD_W, WORLD_H);
 
-  // Grandstand tier steps
-  ctx.strokeStyle = "rgba(255,255,255,0.055)";
-  ctx.lineWidth = 1.5;
-  for (let i = 0; i < 4; i++) {
-    const off = 14 + i * 14;
-    ctx.strokeRect(off, off, WORLD_W - off * 2, WORLD_H - off * 2);
-  }
+  // Stadium shell: roof, terraces, aisles, tunnel, towers; then the baked crowd
+  bakeStadiumShell(ctx, g.weather);
+  bakeCrowd(ctx, g);
 
   // Concrete walkway apron around pitch
   const walkX = PITCH.left - 74;
@@ -577,6 +676,13 @@ function buildBackground(g: Game, economy = false): HTMLCanvasElement {
     ctx.fill();
   }
 
+  // Edge vignette for depth (baked; faint so the pitch corners stay bright)
+  const vig = ctx.createRadialGradient(CX, CY, 560, CX, CY, 1060);
+  vig.addColorStop(0, "rgba(0,0,0,0)");
+  vig.addColorStop(1, `rgba(0,0,0,${g.weather === "day" ? 0.2 : 0.3})`);
+  ctx.fillStyle = vig;
+  ctx.fillRect(0, 0, WORLD_W, WORLD_H);
+
   // ---- subtle dugouts (top walkway, flanking halfway) ----
   const drawDugout = (x: number, color: string) => {
     rr(ctx, x, PITCH.top - 36, 118, 13, 4);
@@ -600,32 +706,6 @@ function buildBackground(g: Game, economy = false): HTMLCanvasElement {
 }
 
 // ----------------------------- animated crowd -----------------------------
-
-function drawCrowd(ctx: CanvasRenderingContext2D, g: Game, economy: boolean) {
-  const fans = getFans();
-  const k0 = g.kits[0].primary;
-  const k1 = g.kits[1].primary;
-  const palette = [k0, k0, k1, k1, "#e2e8f0", "#475569", "#facc15", "#334155"];
-  const t = g.time;
-  const ex = g.crowdExcite;
-  const amp = 0.6 + ex * 3.6;
-  const freq = 3.2 + ex * 6.5;
-
-  for (let i = 0; i < fans.length; i += economy ? 3 : 1) {
-    const f = fans[i];
-    // Wave ripples horizontally across the stadium during big moments
-    const wave = economy ? 0 : Math.sin(t * freq + f.phase + f.x * 0.012);
-    const by = f.y - Math.max(0, wave) * amp;
-    // Home end wears mostly home colors; away end wears mostly away colors
-    let col = palette[f.colorIdx];
-    if (f.side === 2 && f.colorIdx < 5) col = k0;
-    else if (f.side === 3 && f.colorIdx < 5) col = k1;
-    ctx.fillStyle = col;
-    ctx.fillRect(f.x - 3.2, by, 6.4, 5.2);
-    ctx.fillStyle = f.skin;
-    ctx.fillRect(f.x - 1.8, by - 3.2, 3.6, 3.4);
-  }
-}
 
 // ----------------------------- scrolling LED ad boards -----------------------------
 
@@ -1836,22 +1916,10 @@ function drawParticles(ctx: CanvasRenderingContext2D, g: Game, front: boolean) {
 function drawAtmosphere(ctx: CanvasRenderingContext2D, g: Game, economy: boolean) {
   const wp = WEATHER_PRESETS[g.weather];
   if (wp.floodlights && !economy) {
+    // Pre-baked floodlight glow (no per-frame gradient construction)
     ctx.save();
     ctx.globalCompositeOperation = "screen";
-    const corners = [
-      [0, 0],
-      [WORLD_W, 0],
-      [0, WORLD_H],
-      [WORLD_W, WORLD_H],
-    ];
-    for (const [lx, ly] of corners) {
-      const lg = ctx.createRadialGradient(lx, ly, 10, lx, ly, 520);
-      lg.addColorStop(0, g.weather === "sunset" ? "rgba(255,210,150,0.22)" : "rgba(225,242,255,0.2)");
-      lg.addColorStop(0.5, g.weather === "sunset" ? "rgba(255,180,120,0.06)" : "rgba(180,220,255,0.05)");
-      lg.addColorStop(1, "rgba(0,0,0,0)");
-      ctx.fillStyle = lg;
-      ctx.fillRect(0, 0, WORLD_W, WORLD_H);
-    }
+    ctx.drawImage(floodGlow(g.weather), 0, 0);
     ctx.restore();
   }
 
