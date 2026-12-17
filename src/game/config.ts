@@ -46,7 +46,7 @@ export type GraphicsQuality = "economy" | "balanced";
 
 export type GameMode = "quick" | "2p" | "cup" | "penalties" | "online";
 export type Mentality = "defensive" | "balanced" | "attacking";
-export type CameraMode = "broadcast" | "wide";
+export type CameraMode = "broadcast" | "wide" | "close" | "tactical";
 export type KitPattern = "solid" | "stripes" | "hoops" | "sash" | "chevron";
 export type HairStyle = "crop" | "afro" | "fade" | "bun" | "swept" | "band";
 export type CrestStyle = "lion" | "crown" | "star" | "eagle" | "bolt" | "diamond" | "flame" | "wave";
@@ -907,7 +907,7 @@ export interface Game {
   kickGrace: number;
   hitstop: number;
   snapBuf: ReplayFrame[];
-  replay: { frames: ReplayFrame[]; i: number; speed: number; goalTeam: 0 | 1 } | null;
+  replay: { frames: ReplayFrame[]; i: number; speed: number; goalTeam: 0 | 1; paused: boolean } | null;
   goalCelebrate: number;
   netRipple: NetRipple | null;
   shake: number;
@@ -982,6 +982,7 @@ export interface HudSnapshot {
   goalLog: GoalRecord[];
   cardLog: CardRecord[];
   inReplay: boolean;
+  replayPaused: boolean;
   twoPlayer: boolean;
   mentality: Mentality;
   cameraMode: CameraMode;

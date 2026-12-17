@@ -29,7 +29,9 @@ import {
   startSecondHalf,
   stepGame,
   toggleCameraMode,
+  toggleReplayPause,
 } from "../game/engine";
+import { CAMERA_LABEL } from "../game/camera";
 import { renderScene } from "../game/render";
 import {
   PenaltyHud,
@@ -583,6 +585,7 @@ export default function SoccerGame({ storageScope, accountActions, cloudTrophies
         else if (e.code === "Digit2") setTeamMentality(g, 0, "balanced");
         else if (e.code === "Digit3") setTeamMentality(g, 0, "attacking");
         else if (e.code === "KeyV") toggleCameraMode(g);
+        else if (e.code === "KeyR" && g.replay) toggleReplayPause(g);
       }
 
       if (twoP) {
@@ -1581,11 +1584,11 @@ export default function SoccerGame({ storageScope, accountActions, cloudTrophies
                     type="button"
                     onClick={() => gameRef.current && toggleCameraMode(gameRef.current)}
                     aria-label="Toggle camera"
-                    title={`Camera: ${hud.cameraMode.toUpperCase()} (V)`}
+                    title={`Camera: ${CAMERA_LABEL[hud.cameraMode]} (V)`}
                     className="hidden h-10 items-center gap-1.5 rounded-xl border border-white/15 bg-slate-950/65 px-2.5 text-[10px] font-black tracking-wider text-white/80 shadow-lg backdrop-blur-md transition hover:bg-slate-800/75 sm:flex short:h-8"
                   >
                     <CameraIcon />
-                    <span>{hud.cameraMode === "broadcast" ? "TV" : "WIDE"}</span>
+                    <span>{CAMERA_LABEL[hud.cameraMode]}</span>
                   </button>
                 )}
               </div>
@@ -1669,13 +1672,24 @@ export default function SoccerGame({ storageScope, accountActions, cloudTrophies
 
           {/* Skip Replay button (bottom-right inside letterbox) */}
           {hud.inReplay && (
-            <button
-              type="button"
-              onClick={() => gameRef.current && skipReplay(gameRef.current)}
-              className="absolute bottom-3 right-4 z-30 rounded-full border border-yellow-300/40 bg-slate-950/80 px-4 py-1.5 text-[11px] font-black tracking-[0.2em] text-yellow-300 backdrop-blur-sm transition hover:bg-yellow-400/20"
-            >
-              SKIP REPLAY · SPACE
-            </button>
+            <div className="absolute bottom-3 right-4 z-30 flex items-center gap-2">
+              {!netInfo && (
+              <button
+                type="button"
+                onClick={() => gameRef.current && toggleReplayPause(gameRef.current)}
+                className="rounded-full border border-yellow-300/40 bg-slate-950/80 px-4 py-1.5 text-[11px] font-black tracking-[0.2em] text-yellow-300 backdrop-blur-sm transition hover:bg-yellow-400/20"
+              >
+                {hud.replayPaused ? "PLAY · R" : "PAUSE · R"}
+              </button>
+              )}
+              <button
+                type="button"
+                onClick={() => gameRef.current && skipReplay(gameRef.current)}
+                className="rounded-full border border-yellow-300/40 bg-slate-950/80 px-4 py-1.5 text-[11px] font-black tracking-[0.2em] text-yellow-300 backdrop-blur-sm transition hover:bg-yellow-400/20"
+              >
+                EXIT REPLAY · SPACE
+              </button>
+            </div>
           )}
 
           {/* Event Toast / Goal Banner */}
@@ -1915,7 +1929,7 @@ export default function SoccerGame({ storageScope, accountActions, cloudTrophies
                     onClick={() => gameRef.current && toggleCameraMode(gameRef.current)}
                     className="w-full rounded-2xl border border-white/15 bg-white/10 py-2.5 text-xs font-black tracking-[0.2em] text-white hover:bg-white/15"
                   >
-                    CAMERA: {hud.cameraMode.toUpperCase()}
+                    CAMERA: {CAMERA_LABEL[hud.cameraMode]}
                   </button>
                   <button
                     type="button"
