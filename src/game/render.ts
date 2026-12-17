@@ -46,6 +46,7 @@ import {
   stripeBands,
   type WearTone,
 } from "./pitch";
+import { CAMERA_PRESETS } from "./camera";
 import { NET_LOOK, applyNetRipple, netRig, rippleActive, type NetRig } from "./goalnet";
 import { POSE_LEN, solvePlayerPose, type PoseInput } from "./playerpose";
 import { STAND, TOWERS, aisleXs, standSpectators, tunnelRect } from "./stadium";
@@ -2060,7 +2061,8 @@ export function renderScene(
 
   const baseScale = Math.max(vw / WORLD_W, vh / WORLD_H) * (vw / vh < 1.2 ? 0.68 : 1);
   const fitScale = Math.min(vw / WORLD_W, vh / WORLD_H);
-  const useScale = (g.cameraMode === "wide" && !g.replay ? fitScale : Math.max(fitScale, baseScale * 0.92)) * g.camera.zoom;
+  const fitWorld = !g.replay && CAMERA_PRESETS[g.cameraMode].fitWorld;
+  const useScale = (fitWorld ? fitScale : Math.max(fitScale, baseScale * 0.92)) * g.camera.zoom;
 
   // Clamp camera so we never expose void outside WORLD_W x WORLD_H when zoomed
   const halfVisW = vw / (2 * useScale);
@@ -2074,7 +2076,8 @@ export function renderScene(
   ctx.translate(-camX, -camY);
 
   if (g.shake > 0.01 && !g.replay && !opts.economy) {
-    const a = g.shake * 10;
+    // Capped so heavy hits never make the broadcast view judder
+    const a = Math.min(g.shake, 1) * 6;
     ctx.translate((Math.random() - 0.5) * a, (Math.random() - 0.5) * a);
   }
 

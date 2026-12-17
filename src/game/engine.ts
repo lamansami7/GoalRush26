@@ -44,7 +44,13 @@ import {
   pointToSegDist,
   resolveKits,
 } from "./config";
+import { CAMERA_PRESETS, nextCameraMode, stepCamera } from "./camera";
+import { advanceReplay } from "./replay";
 
+/** Bounded rolling history of recent states used for instant replay. */
+export const SNAP_CAP = 260;
+/** Number of recent frames replayed after a goal. */
+export const REPLAY_FRAMES = 135;
 
 // ------------------------------------------------------------
 // Construction
@@ -888,7 +894,7 @@ function pushSnap(g: Game) {
     netTeam: g.netRipple ? g.netRipple.team : null,
     netY: g.netRipple ? g.netRipple.impactY : CY,
   });
-  if (g.snapBuf.length > 260) g.snapBuf.splice(0, g.snapBuf.length - 260);
+  if (g.snapBuf.length > SNAP_CAP) g.snapBuf.splice(0, g.snapBuf.length - SNAP_CAP);
 }
 
 /** Visual-only goal impact FX (confetti + net ripple + flash + hitstop). Exported for netplay guests. */
@@ -1022,7 +1028,14 @@ export function setTeamMentality(g: Game, team: 0 | 1, m: Mentality) {
 }
 
 export function toggleCameraMode(g: Game) {
-  g.cameraMode = g.cameraMode === "broadcast" ? "wide" : "broadcast";
+  g.cameraMode = nextCameraMode(g.cameraMode);
+  g.uiVersion++;
+}
+
+/** Pause or resume the instant replay. Visual playback state only; never touches live match state. */
+export function toggleReplayPause(g: Game) {
+  if (!g.replay) return;
+  g.replay.paused = !g.replay.paused;
   g.uiVersion++;
 }
 
@@ -2347,33 +2360,50 @@ function updateNetRipple(g: Game, dt: number) {
 }
 
 function updateCamera(g: Game, dt: number) {
-  let tx = CX;
-  let ty = CY;
-  let tz = 1;
-
   if (g.replay) {
     const fr = g.replay.frames[clamp(Math.floor(g.replay.i), 0, g.replay.frames.length - 1)];
     const gx = ATTACK_GOAL_X(g.replay.goalTeam);
-    tx = lerp(fr.ball.x, gx, 0.32);
-    ty = lerp(fr.ball.y, CY, 0.45);
-    tz = 1.38;
-  } else if (g.phase === "goal" && g.goalTeam != null) {
+    const tx = lerp(fr.ball.x, gx, 0.32);
+    const ty = lerp(fr.ball.y, CY, 0.45);
+    const k = Math.min(1, 7 * dt);
+    g.camera.x = lerp(g.camera.x, tx, k);
+    g.camera.y = lerp(g.camera.y, ty, k);
+    g.camera.zoom = lerp(g.camera.zoom, 1.38, k);
+    return;
+  }
+
+  const preset = CAMERA_PRESETS[g.cameraMode];
+  let tx = CX;
+  let ty = CY;
+  let tz = 1;
+  let smooth = 4.2;
+  let maxSpeed = 1100;
+
+  if (g.phase === "goal" && g.goalTeam != null) {
     const scorer = playerById(g, g.goalScorerId);
     const gx = ATTACK_GOAL_X(g.goalTeam);
     tx = scorer ? lerp(scorer.x, gx, 0.35) : lerp(CX, gx, 0.55);
     ty = scorer ? lerp(scorer.y, CY, 0.45) : CY;
     tz = 1.2;
-  } else if (g.cameraMode === "broadcast" && !g.twoPlayer && !g.attract) {
+  } else if (!g.twoPlayer && !g.attract && preset.followX > 0) {
+    // Follow the ball with a look-ahead target; the speed cap in stepCamera
+    // keeps long passes and shots from snapping the view.
     const b = g.ball;
-    tx = lerp(CX, b.x + b.vx * 0.08, 0.42);
-    ty = lerp(CY, b.y + b.vy * 0.05, 0.28);
-    tz = 1.13;
+    tx = lerp(CX, b.x + b.vx * preset.lead, preset.followX);
+    ty = lerp(CY, b.y + b.vy * preset.lead, preset.followY);
+    tz = preset.zoom;
+    smooth = preset.smooth;
+    maxSpeed = preset.maxSpeed;
+  } else if (!g.twoPlayer && !g.attract) {
+    // wide / tactical: fitted whole-stadium view, centred on the pitch
+    tz = preset.zoom;
+    smooth = preset.smooth;
+    maxSpeed = preset.maxSpeed;
   }
 
-  const k = Math.min(1, (g.replay ? 7 : 4.2) * dt);
-  g.camera.x = lerp(g.camera.x, tx, k);
-  g.camera.y = lerp(g.camera.y, ty, k);
-  g.camera.zoom = lerp(g.camera.zoom, tz, k);
+  stepCamera(g.camera, tx, ty, dt, smooth, maxSpeed);
+  const kz = Math.min(1, smooth * dt);
+  g.camera.zoom = lerp(g.camera.zoom, tz, kz);
 }
 
 // ------------------------------------------------------------
@@ -2415,8 +2445,7 @@ function updateGoalPhase(g: Game, input1: InputState, input2: InputState, dt: nu
   }
 
   if (g.goalStage === "replay" && g.replay) {
-    g.replay.i += dt * 60 * g.replay.speed;
-    if (g.replay.i >= g.replay.frames.length - 1) {
+    if (advanceReplay(g.replay, dt)) {
       g.replay = null;
       if (g.goalTeam != null) setupKickoff(g, (1 - g.goalTeam) as 0 | 1);
     }
@@ -2521,10 +2550,10 @@ function updateGoalPhase(g: Game, input1: InputState, input2: InputState, dt: nu
 
   // After celebration, launch instant replay (skip in attract mode for snappy background)
   if (g.goalCelebrate > 1.85 && g.goalTeam != null) {
-    const frames = g.snapBuf.slice(-135);
+    const frames = g.snapBuf.slice(-REPLAY_FRAMES);
     if (!g.attract && frames.length > 40) {
       g.goalStage = "replay";
-      g.replay = { frames, i: 0, speed: 0.44, goalTeam: g.goalTeam };
+      g.replay = { frames, i: 0, speed: 0.44, goalTeam: g.goalTeam, paused: false };
       g.toast = null;
       g.uiVersion++;
     } else {
@@ -2747,6 +2776,7 @@ export function buildHud(g: Game): HudSnapshot {
     goalLog: [...g.goalLog],
     cardLog: [...g.cardLog],
     inReplay: g.replay != null,
+    replayPaused: g.replay != null && g.replay.paused,
     twoPlayer: g.twoPlayer,
     mentality: g.mentality[0],
     cameraMode: g.cameraMode,

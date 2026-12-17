@@ -270,7 +270,7 @@ export function applySnapshot(g: Game, s: Snapshot) {
       netTeam: g.netRipple ? g.netRipple.team : null,
       netY: g.netRipple ? g.netRipple.impactY : CY,
     };
-    g.replay = { frames: [frame, frame], i: clamp(s.rep.i, 0, 0.9), speed: 0.4, goalTeam: s.rep.team };
+    g.replay = { frames: [frame, frame], i: clamp(s.rep.i, 0, 0.9), speed: 0.4, goalTeam: s.rep.team, paused: false };
   } else {
     g.replay = null;
   }
