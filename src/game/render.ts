@@ -25,7 +25,27 @@ import {
   clamp,
   hexToRgb,
   lerp,
+  type Weather,
 } from "./config";
+import {
+  BLEND_SEED,
+  DAMP_PATCHES,
+  DENSITY_PATCHES,
+  GRAIN_SEED,
+  MOTTLE_PATCHES,
+  PITCH_WEATHER,
+  SHEEN_PATCHES,
+  WALKWAY_SEED,
+  WEAR_PATCHES,
+  cornerArcs,
+  grainCounts,
+  mulberry32,
+  penaltyArcAngle,
+  penaltyBoxRects,
+  pitchSpots,
+  stripeBands,
+  type WearTone,
+} from "./pitch";
 
 // ----------------------------- color & shape helpers -----------------------------
 
@@ -162,11 +182,156 @@ function getFans(): Fan[] {
 
 let bgCache: { key: string; cv: HTMLCanvasElement } | null = null;
 
-function buildBackground(g: Game): HTMLCanvasElement {
-  const key = `${g.teams[0].id}|${g.teams[1].id}|${g.weather}|${g.kits[1].isAway ? "a" : "h"}`;
+// ----------------------------- premium pitch helpers (bake-time only) -----------------------------
+
+/** Soft elliptical turf blob (radial gradient). rgb is "r,g,b". */
+function softBlob(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  rx: number,
+  ry: number,
+  rgb: string,
+  alpha: number,
+) {
+  if (alpha <= 0.001 || rx <= 0.5 || ry <= 0.5) return;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(1, ry / rx);
+  const g = ctx.createRadialGradient(0, 0, rx * 0.08, 0, 0, rx);
+  g.addColorStop(0, `rgba(${rgb},${alpha})`);
+  g.addColorStop(1, `rgba(${rgb},0)`);
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(0, 0, rx, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+/**
+ * Soft-edged mowing bands. Each band is a horizontal gradient
+ * (edge -> center -> edge) so adjacent bands share an edge
+ * color and the transitions stay smooth — no hard seams.
+ */
+function drawStripeBands(
+  ctx: CanvasRenderingContext2D,
+  x0: number,
+  x1: number,
+  y: number,
+  h: number,
+  wp: (typeof WEATHER_PRESETS)[Weather],
+) {
+  for (const band of stripeBands(x0, x1)) {
+    const g = ctx.createLinearGradient(band.x, 0, band.x + band.w, 0);
+    if (band.light) {
+      g.addColorStop(0, wp.stripeDark);
+      g.addColorStop(0.5, wp.stripeLight);
+      g.addColorStop(1, wp.stripeDark);
+    } else {
+      g.addColorStop(0, wp.stripeLight);
+      g.addColorStop(0.5, wp.stripeDark);
+      g.addColorStop(1, wp.stripeLight);
+    }
+    ctx.fillStyle = g;
+    ctx.fillRect(band.x, y, band.w + 0.5, h);
+  }
+}
+
+/** Soft shadow strips seating the pitch into the run-off apron. */
+function drawEdgeShadows(ctx: CanvasRenderingContext2D, inner: boolean) {
+  const w = inner ? 16 : 22;
+  const a = inner ? 0.1 : 0.14;
+  const dark = (alpha: number) => `rgba(0,18,7,${alpha})`;
+  const strips: { x: number; y: number; ww: number; hh: number; horiz: boolean; flip: boolean }[] = inner
+    ? [
+        { x: PITCH.left, y: PITCH.top, ww: PITCH_W, hh: w, horiz: false, flip: false },
+        { x: PITCH.left, y: PITCH.bottom - w, ww: PITCH_W, hh: w, horiz: false, flip: true },
+        { x: PITCH.left, y: PITCH.top, ww: w, hh: PITCH_H, horiz: true, flip: false },
+        { x: PITCH.right - w, y: PITCH.top, ww: w, hh: PITCH_H, horiz: true, flip: true },
+      ]
+    : [
+        { x: PITCH.left - 56, y: PITCH.top - 22, ww: PITCH_W + 112, hh: 22, horiz: false, flip: true },
+        { x: PITCH.left - 56, y: PITCH.bottom, ww: PITCH_W + 112, hh: 22, horiz: false, flip: false },
+        { x: PITCH.left - 56, y: PITCH.top - 22, ww: 56, hh: PITCH_H + 44, horiz: true, flip: true },
+        { x: PITCH.right, y: PITCH.top - 22, ww: 56, hh: PITCH_H + 44, horiz: true, flip: false },
+      ];
+  for (const s of strips) {
+    const g = s.horiz
+      ? ctx.createLinearGradient(s.x, 0, s.x + s.ww, 0)
+      : ctx.createLinearGradient(0, s.y, 0, s.y + s.hh);
+    if (s.flip) {
+      g.addColorStop(0, dark(0));
+      g.addColorStop(1, dark(a));
+    } else {
+      g.addColorStop(0, dark(a));
+      g.addColorStop(1, dark(0));
+    }
+    ctx.fillStyle = g;
+    ctx.fillRect(s.x, s.y, s.ww, s.hh);
+  }
+}
+
+/**
+ * Fine organic turf grain: short grass-blade strokes batched
+ * into one path per color (3 strokes total) plus micro
+ * speckles. Deterministic — same blades on every bake.
+ */
+function drawGrain(ctx: CanvasRenderingContext2D, economy: boolean, grainMul: number) {
+  const counts = grainCounts(economy);
+  const rng = mulberry32(GRAIN_SEED);
+  const bladeColors = [
+    `rgba(0,52,16,${0.1 * grainMul})`,
+    `rgba(190,255,180,${0.055 * grainMul})`,
+    `rgba(20,90,35,${0.09 * grainMul})`,
+  ];
+  const paths = bladeColors.map(() => new Path2D());
+  for (let i = 0; i < counts.blades; i++) {
+    const x = PITCH.left + rng() * PITCH_W;
+    const y = PITCH.top + rng() * PITCH_H;
+    const len = 2 + rng() * 2.5;
+    const ang = -Math.PI / 2 + (rng() - 0.5) * 0.9;
+    const p = paths[(rng() * paths.length) | 0];
+    p.moveTo(x, y);
+    p.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
+  }
+  ctx.lineWidth = 1;
+  for (let i = 0; i < paths.length; i++) {
+    ctx.strokeStyle = bladeColors[i];
+    ctx.stroke(paths[i]);
+  }
+  const speckColors = [
+    `rgba(0,55,14,${0.11 * grainMul})`,
+    `rgba(255,255,255,${0.05 * grainMul})`,
+  ];
+  for (const c of speckColors) {
+    ctx.fillStyle = c;
+    const n = Math.floor(counts.speckles / 2);
+    for (let i = 0; i < n; i++) {
+      ctx.fillRect(PITCH.left + rng() * PITCH_W, PITCH.top + rng() * PITCH_H, 1.5, 1.5);
+    }
+  }
+}
+
+/** Light speckle pass over the paint so markings sit in the turf. */
+function drawBlendSpeckles(ctx: CanvasRenderingContext2D, economy: boolean) {
+  const counts = grainCounts(economy);
+  const rng = mulberry32(BLEND_SEED);
+  const colors = ["rgba(20,70,30,0.05)", "rgba(255,255,255,0.03)"];
+  for (const c of colors) {
+    ctx.fillStyle = c;
+    const n = Math.floor(counts.blend / 2);
+    for (let i = 0; i < n; i++) {
+      ctx.fillRect(PITCH.left + rng() * PITCH_W, PITCH.top + rng() * PITCH_H, 1.5, 1.5);
+    }
+  }
+}
+
+function buildBackground(g: Game, economy = false): HTMLCanvasElement {
+  const key = `${g.teams[0].id}|${g.teams[1].id}|${g.weather}|${g.kits[1].isAway ? "a" : "h"}|${economy ? "e" : "b"}`;
   if (bgCache && bgCache.key === key) return bgCache.cv;
 
   const wp = WEATHER_PRESETS[g.weather];
+  const style = PITCH_WEATHER[g.weather];
   const cv = document.createElement("canvas");
   cv.width = WORLD_W;
   cv.height = WORLD_H;
@@ -189,22 +354,62 @@ function buildBackground(g: Game): HTMLCanvasElement {
   }
 
   // Concrete walkway apron around pitch
-  rr(ctx, PITCH.left - 74, PITCH.top - 40, PITCH_W + 148, PITCH_H + 80, 18);
+  const walkX = PITCH.left - 74;
+  const walkY = PITCH.top - 40;
+  const walkW = PITCH_W + 148;
+  const walkH = PITCH_H + 80;
+  rr(ctx, walkX, walkY, walkW, walkH, 18);
   ctx.fillStyle = g.weather === "day" ? "#1e2a24" : "#0d161b";
   ctx.fill();
   ctx.strokeStyle = "rgba(255,255,255,0.08)";
   ctx.lineWidth = 2;
   ctx.stroke();
 
-  // Outer grass run-off apron (behind touchlines & inside goal area)
-  const apron = ctx.createLinearGradient(0, PITCH.top - 22, 0, PITCH.bottom + 22);
+  // Walkway concrete speckle (baked once; the apron covers the center)
+  {
+    const rng = mulberry32(WALKWAY_SEED);
+    const dots = ["rgba(255,255,255,0.035)", "rgba(0,0,0,0.1)"];
+    for (const c of dots) {
+      ctx.fillStyle = c;
+      for (let i = 0; i < 275; i++) {
+        ctx.fillRect(walkX + rng() * walkW, walkY + rng() * walkH, 1.5, 1.5);
+      }
+    }
+  }
+
+  // ---- outer grass run-off apron (stripes continue the pitch phase) ----
+  const apronX = PITCH.left - 56;
+  const apronY = PITCH.top - 22;
+  const apronW = PITCH_W + 112;
+  const apronH = PITCH_H + 44;
+  const apron = ctx.createLinearGradient(0, apronY, 0, apronY + apronH);
   apron.addColorStop(0, shade(wp.grassTop, -18));
   apron.addColorStop(1, shade(wp.grassBot, -22));
-  rr(ctx, PITCH.left - 56, PITCH.top - 22, PITCH_W + 112, PITCH_H + 44, 10);
+  rr(ctx, apronX, apronY, apronW, apronH, 10);
   ctx.fillStyle = apron;
   ctx.fill();
+  ctx.save();
+  rr(ctx, apronX, apronY, apronW, apronH, 10);
+  ctx.clip();
+  drawStripeBands(ctx, apronX, apronX + apronW, apronY, apronH, wp);
+  for (const m of MOTTLE_PATCHES) {
+    softBlob(ctx, m.x, m.y, m.rx, m.ry, m.dark ? "10,60,25" : "150,225,130", m.alpha * 0.7);
+  }
+  ctx.restore();
+  rr(ctx, apronX, apronY, apronW, apronH, 10);
+  ctx.strokeStyle = "rgba(0,0,0,0.2)";
+  ctx.lineWidth = 2.5;
+  ctx.stroke();
 
-  // ---- playable grass ----
+  // Soft shadow seating the pitch on the apron
+  drawEdgeShadows(ctx, false);
+
+  // ---- playable grass (clipped to the pitch rect) ----
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(PITCH.left, PITCH.top, PITCH_W, PITCH_H);
+  ctx.clip();
+
   const grass = ctx.createLinearGradient(0, PITCH.top, 0, PITCH.bottom);
   grass.addColorStop(0, wp.grassTop);
   grass.addColorStop(0.5, wp.grassMid);
@@ -212,67 +417,108 @@ function buildBackground(g: Game): HTMLCanvasElement {
   ctx.fillStyle = grass;
   ctx.fillRect(PITCH.left, PITCH.top, PITCH_W, PITCH_H);
 
-  // Vertical mowing stripes (16 crisp bands)
-  const stripes = 16;
-  const sw = PITCH_W / stripes;
-  for (let i = 0; i < stripes; i++) {
-    ctx.fillStyle = i % 2 === 0 ? wp.stripeLight : wp.stripeDark;
-    ctx.fillRect(PITCH.left + i * sw, PITCH.top, sw + 0.5, PITCH_H);
+  // Professional mowing bands (soft-edged, smooth transitions)
+  drawStripeBands(ctx, PITCH.left, PITCH.right, PITCH.top, PITCH_H, wp);
+
+  // Large-scale natural mottling (no tiling, no repetition)
+  for (const m of MOTTLE_PATCHES) {
+    softBlob(ctx, m.x, m.y, m.rx, m.ry, m.dark ? "10,60,25" : "150,225,130", m.alpha);
   }
-  // Subtle horizontal cross-mow sheen
-  const hStripes = 8;
-  const sh = PITCH_H / hStripes;
-  for (let i = 0; i < hStripes; i++) {
-    if (i % 2 === 0) {
-      ctx.fillStyle = "rgba(255,255,255,0.018)";
-      ctx.fillRect(PITCH.left, PITCH.top + i * sh, PITCH_W, sh);
+
+  // Density variation (thin vs dense grass)
+  for (const d of DENSITY_PATCHES) {
+    softBlob(ctx, d.x, d.y, d.r, d.r, d.kind === "thin" ? "150,175,95" : "8,45,20", d.alpha);
+  }
+
+  // Turf wear: goalmouths, boxes, center circle, corridor
+  const toneRgb: Record<WearTone, string> = {
+    bare: "122,102,56",
+    thin: "150,175,95",
+    dense: "8,45,20",
+  };
+  for (const w of WEAR_PATCHES) {
+    const a = w.alpha * style.wear;
+    if (w.kind === "ring") {
+      ctx.strokeStyle = `rgba(${toneRgb[w.tone]},${a})`;
+      ctx.lineWidth = w.w;
+      ctx.beginPath();
+      ctx.arc(w.x, w.y, w.rx, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.lineWidth = w.w * 0.45;
+      ctx.beginPath();
+      ctx.arc(w.x, w.y, w.rx, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (w.kind === "rect") {
+      ctx.fillStyle = `rgba(${toneRgb[w.tone]},${a})`;
+      ctx.fillRect(w.x, w.y, w.w, w.h);
+    } else {
+      softBlob(ctx, w.x, w.y, w.rx, w.ry, toneRgb[w.tone], a);
     }
   }
 
-  // Subtle worn turf patches near goal mouths & center spot
-  const drawWear = (wx: number, wy: number, rx: number, ry: number, a: number) => {
-    ctx.save();
-    ctx.translate(wx, wy);
-    ctx.scale(1, ry / rx);
-    const wg = ctx.createRadialGradient(0, 0, rx * 0.1, 0, 0, rx);
-    wg.addColorStop(0, `rgba(110, 96, 54, ${a})`);
-    wg.addColorStop(1, "rgba(110, 96, 54, 0)");
-    ctx.fillStyle = wg;
-    ctx.beginPath();
-    ctx.arc(0, 0, rx, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  };
-  drawWear(PITCH.left + 26, CY, 44, 68, 0.22);
-  drawWear(PITCH.right - 26, CY, 44, 68, 0.22);
-  drawWear(CX, CY, 26, 26, 0.12);
+  // ---- baked weather overlays (colors still come from WEATHER_PRESETS) ----
+  if (style.warm > 0) {
+    // Sunset: warm golden light, grass keeps its green
+    softBlob(ctx, CX - 180, CY - 60, 520, 300, "255,190,110", style.warm * 0.9);
+    softBlob(ctx, CX + 260, CY + 80, 380, 240, "255,190,110", style.warm * 0.6);
+    const rng = mulberry32(31337);
+    for (let i = 0; i < 6; i++) {
+      softBlob(
+        ctx,
+        PITCH.left + rng() * PITCH_W,
+        PITCH.top + rng() * PITCH_H,
+        60 + rng() * 90,
+        40 + rng() * 60,
+        "255,215,140",
+        0.05,
+      );
+    }
+  }
+  if (style.flood > 0) {
+    // Floodlight pools (kept modest: per-frame floodlights add more)
+    const f = style.flood;
+    softBlob(ctx, PITCH.left + 60, PITCH.top + 40, 340, 240, "205,232,255", 0.1 * f);
+    softBlob(ctx, PITCH.right - 60, PITCH.top + 40, 340, 240, "205,232,255", 0.1 * f);
+    softBlob(ctx, PITCH.left + 60, PITCH.bottom - 40, 340, 240, "205,232,255", 0.1 * f);
+    softBlob(ctx, PITCH.right - 60, PITCH.bottom - 40, 340, 240, "205,232,255", 0.1 * f);
+    softBlob(ctx, CX, CY, 420, 280, "255,252,235", 0.07 * f);
+  }
+  if (style.damp > 0) {
+    // Rain: damp patches + puddle sheen + slight overall darkening
+    for (const d of DAMP_PATCHES) {
+      softBlob(ctx, d.x, d.y, d.rx, d.ry, "6,26,18", d.alpha * style.damp);
+    }
+    ctx.fillStyle = `rgba(4,18,14,${0.05 * style.damp})`;
+    ctx.fillRect(PITCH.left, PITCH.top, PITCH_W, PITCH_H);
+  }
+  if (style.sheen > 0) {
+    for (const s of SHEEN_PATCHES) {
+      softBlob(ctx, s.x, s.y, s.rx, s.ry, "190,225,255", s.alpha * style.sheen);
+    }
+  }
 
-  // Subtle center broadcast spotlight & edge shading
+  // Subtle center broadcast light & edge shading
   const light = ctx.createRadialGradient(CX, CY, 110, CX, CY, 690);
-  light.addColorStop(0, "rgba(255,255,255,0.08)");
-  light.addColorStop(1, "rgba(0,0,0,0.14)");
+  light.addColorStop(0, "rgba(255,255,255,0.07)");
+  light.addColorStop(1, "rgba(0,0,0,0.12)");
   ctx.fillStyle = light;
   ctx.fillRect(PITCH.left, PITCH.top, PITCH_W, PITCH_H);
 
-  // Fine organic turf grain
-  let seed = 4242;
-  const rand = () => {
-    seed = (seed * 16807) % 2147483647;
-    return (seed - 1) / 2147483646;
-  };
-  for (let i = 0; i < 4200; i++) {
-    const x = PITCH.left + rand() * PITCH_W;
-    const y = PITCH.top + rand() * PITCH_H;
-    ctx.fillStyle = rand() < 0.5 ? "rgba(0,55,14,0.11)" : "rgba(255,255,255,0.055)";
-    ctx.fillRect(x, y, 1.5, 1.5);
-  }
+  // Fine organic turf grain (blades + speckles)
+  drawGrain(ctx, economy, style.grain);
 
-  // ---- pitch markings (with FIXED outward penalty arcs!) ----
+  // Inner edge shadow (pitch sits into the apron)
+  drawEdgeShadows(ctx, true);
+
+  ctx.restore();
+
+  // ---- pitch markings (geometry from pitch.ts; double-pass paint) ----
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
   const pb = PENALTY_BOX;
-  const arcDx = pb.w - pb.spotDist; // 168 - 122 = 46
-  const arcAng = Math.acos(arcDx / pb.arcR);
+  const boxes = penaltyBoxRects();
+  const arcAng = penaltyArcAngle();
+  const corners = cornerArcs();
 
   const strokeLines = (width: number, color: string) => {
     ctx.strokeStyle = color;
@@ -288,11 +534,11 @@ function buildBackground(g: Game): HTMLCanvasElement {
     ctx.arc(CX, CY, CENTER_CIRCLE_R, 0, Math.PI * 2);
     ctx.stroke();
     // Left penalty & 6-yard box
-    ctx.strokeRect(PITCH.left, CY - pb.h / 2, pb.w, pb.h);
-    ctx.strokeRect(PITCH.left, CY - pb.sixH / 2, pb.sixW, pb.sixH);
+    ctx.strokeRect(boxes.leftPenalty.x, boxes.leftPenalty.y, boxes.leftPenalty.w, boxes.leftPenalty.h);
+    ctx.strokeRect(boxes.leftSix.x, boxes.leftSix.y, boxes.leftSix.w, boxes.leftSix.h);
     // Right penalty & 6-yard box
-    ctx.strokeRect(PITCH.right - pb.w, CY - pb.h / 2, pb.w, pb.h);
-    ctx.strokeRect(PITCH.right - pb.sixW, CY - pb.sixH / 2, pb.sixW, pb.sixH);
+    ctx.strokeRect(boxes.rightPenalty.x, boxes.rightPenalty.y, boxes.rightPenalty.w, boxes.rightPenalty.h);
+    ctx.strokeRect(boxes.rightSix.x, boxes.rightSix.y, boxes.rightSix.w, boxes.rightSix.h);
     // Left penalty arc (OUTSIDE the penalty box, facing right!)
     ctx.beginPath();
     ctx.arc(PITCH.left + pb.spotDist, CY, pb.arcR, -arcAng, arcAng);
@@ -302,31 +548,23 @@ function buildBackground(g: Game): HTMLCanvasElement {
     ctx.arc(PITCH.right - pb.spotDist, CY, pb.arcR, Math.PI - arcAng, Math.PI + arcAng);
     ctx.stroke();
     // Corner arcs
-    ctx.beginPath();
-    ctx.arc(PITCH.left, PITCH.top, 14, 0, Math.PI / 2);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(PITCH.right, PITCH.top, 14, Math.PI / 2, Math.PI);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(PITCH.right, PITCH.bottom, 14, Math.PI, Math.PI * 1.5);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(PITCH.left, PITCH.bottom, 14, Math.PI * 1.5, Math.PI * 2);
-    ctx.stroke();
+    for (const c of corners) {
+      ctx.beginPath();
+      ctx.arc(c.x, c.y, c.r, c.start, c.end);
+      ctx.stroke();
+    }
   };
-  strokeLines(7.5, "rgba(2,28,10,0.32)");
+  strokeLines(7.5, "rgba(2,28,10,0.3)");
   strokeLines(3.2, "rgba(248,250,252,0.95)");
+
+  // Light speckle pass seats the paint into the turf
+  drawBlendSpeckles(ctx, economy);
 
   // Spots
   ctx.fillStyle = "rgba(248,250,252,0.96)";
-  for (const [sx, sy, sr] of [
-    [CX, CY, 5.5],
-    [PITCH.left + pb.spotDist, CY, 4.5],
-    [PITCH.right - pb.spotDist, CY, 4.5],
-  ] as const) {
+  for (const s of pitchSpots()) {
     ctx.beginPath();
-    ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+    ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
     ctx.fill();
   }
 
@@ -1646,7 +1884,7 @@ export function renderScene(
   }
 
   // Baked stadium & pitch
-  ctx.drawImage(buildBackground(g), 0, 0);
+  ctx.drawImage(buildBackground(g, opts.economy), 0, 0);
   drawCrowd(ctx, g, opts.economy);
   drawLedBoards(ctx, g);
   drawTurfMarks(ctx, g);
