@@ -2045,6 +2045,8 @@ function lerpSnap(a: PlayerSnap, b: PlayerSnap, t: number): PlayerSnap {
 export interface RenderOpts {
   radar: boolean;
   economy: boolean;
+  /** Calm camera: no screen shake (reduced motion or shake turned off in settings) */
+  calm?: boolean;
 }
 
 export function renderScene(
@@ -2075,7 +2077,7 @@ export function renderScene(
   ctx.scale(useScale, useScale);
   ctx.translate(-camX, -camY);
 
-  if (g.shake > 0.01 && !g.replay && !opts.economy) {
+  if (g.shake > 0.01 && !g.replay && !opts.economy && !opts.calm) {
     // Capped so heavy hits never make the broadcast view judder
     const a = Math.min(g.shake, 1) * 6;
     ctx.translate((Math.random() - 0.5) * a, (Math.random() - 0.5) * a);
