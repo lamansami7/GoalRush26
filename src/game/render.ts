@@ -47,13 +47,21 @@ import {
   type WearTone,
 } from "./pitch";
 import { NET_LOOK, applyNetRipple, netRig, rippleActive, type NetRig } from "./goalnet";
+import { POSE_LEN, solvePlayerPose, type PoseInput } from "./playerpose";
 
 // ----------------------------- color & shape helpers -----------------------------
 
+const shadeMemo = new Map<string, string>();
 function shade(hex: string, amt: number): string {
+  const key = `${hex}|${amt}`;
+  const hit = shadeMemo.get(key);
+  if (hit) return hit;
   const { r, g, b } = hexToRgb(hex);
   const f = (c: number) => clamp(Math.round(c + amt), 0, 255);
-  return `rgb(${f(r)},${f(g)},${f(b)})`;
+  const out = `rgb(${f(r)},${f(g)},${f(b)})`;
+  if (shadeMemo.size > 512) shadeMemo.clear(); // bounded: kit colours are few
+  shadeMemo.set(key, out);
+  return out;
 }
 
 function rgba(hex: string, a: number): string {
@@ -1062,6 +1070,56 @@ function drawHead(
   }
 }
 
+// ----------------------------- player limbs -----------------------------
+
+/** Pose solver scratch (reused every frame; never reallocated). */
+const poseBuf = new Float32Array(POSE_LEN);
+const poseInput: PoseInput = {
+  anim: 0,
+  moveBlend: 0,
+  sprinting: false,
+  fx: 0,
+  fy: 0,
+  kickAnim: 0,
+  jumpZ: 0,
+  celebrating: false,
+  time: 0,
+  isGk: false,
+};
+
+/** Filled tapered limb from (x1,y1) to (x2,y2), widths w1 -> w2. */
+function taperedLimb(
+  ctx: CanvasRenderingContext2D,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  w1: number,
+  w2: number,
+  color: string,
+) {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const len = Math.sqrt(dx * dx + dy * dy) || 1;
+  const nx = (-dy / len) * 0.5;
+  const ny = (dx / len) * 0.5;
+  const h1 = w1 * 0.5;
+  const h2 = w2 * 0.5;
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(x1 + nx * h1, y1 + ny * h1);
+  ctx.lineTo(x2 + nx * h2, y2 + ny * h2);
+  ctx.lineTo(x2 - nx * h2, y2 - ny * h2);
+  ctx.lineTo(x1 - nx * h1, y1 - ny * h1);
+  ctx.closePath();
+  ctx.fill();
+  // Round the joints so limbs read as soft muscle, not sticks
+  ctx.beginPath();
+  ctx.arc(x1, y1, h1, 0, Math.PI * 2);
+  ctx.arc(x2, y2, h2, 0, Math.PI * 2);
+  ctx.fill();
+}
+
 // ----------------------------- players -----------------------------
 
 function drawPlayer(
@@ -1079,19 +1137,23 @@ function drawPlayer(
   const shorts = isGk ? shade(kit.gkColor, -65) : kit.primaryDark;
   const t = g.time;
 
-  // Ground shadow (shrinks slightly when jumping)
+  // Ground shadow: soft penumbra in weather colour + dark contact core
   const jScale = clamp(1 - p.jumpZ / 160, 0.55, 1);
   ctx.fillStyle = wp.shadowColor;
   ctx.beginPath();
   ctx.ellipse(
     p.x + wp.shadowDx + p.jumpZ * 0.14,
-    p.y + wp.shadowDy,
-    p.radius * 1.05 * jScale,
-    p.radius * 0.48 * jScale,
+    p.y + wp.shadowDy + 5,
+    p.radius * 1.12 * jScale,
+    p.radius * 0.52 * jScale,
     0,
     0,
     Math.PI * 2,
   );
+  ctx.fill();
+  ctx.fillStyle = "rgba(0,0,0,0.26)";
+  ctx.beginPath();
+  ctx.ellipse(p.x + p.jumpZ * 0.05, p.y + 7, p.radius * 0.62 * jScale, p.radius * 0.24 * jScale, 0, 0, Math.PI * 2);
   ctx.fill();
 
   // Pass-target subtle dashed ring on the turf
@@ -1243,114 +1305,130 @@ function drawPlayer(
     return;
   }
 
-  // ---- Upright 2.5D articulated athlete ----
-  const stride = Math.sin(p.anim * 2.1) * p.moveBlend;
-  const bob = Math.abs(stride) * 2.4;
-  const lean = p.sprinting ? p.fx * 2.4 : p.fx * p.moveBlend * 1.1;
-  const kickExt = Math.sin(p.kickAnim * Math.PI) * 9;
+  // ---- Articulated athlete (solved pose: IK legs/arms, see playerpose.ts) ----
+  const poseIn = poseInput;
+  poseIn.anim = p.anim;
+  poseIn.moveBlend = p.moveBlend;
+  poseIn.sprinting = p.sprinting;
+  poseIn.fx = p.fx;
+  poseIn.fy = p.fy;
+  poseIn.kickAnim = p.kickAnim;
+  poseIn.jumpZ = p.jumpZ;
+  poseIn.celebrating = p.celebrateT > 0;
+  poseIn.time = t;
+  poseIn.isGk = isGk;
+  const meta = solvePlayerPose(poseIn, poseBuf);
+  const P = poseBuf;
+  const lean = meta.lean;
+  const bob = meta.bob;
   const bx = p.x;
   const by = p.y - bob - p.jumpZ;
   const wobble = p.stunT > 0 ? Math.sin(t * 28) * 3.5 : 0;
+  const sock = isGk ? "#1e293b" : kit.secondary === "#111827" ? "#1f2937" : kit.secondary;
+  const armCol = isGk ? kit.gkColor : kit.primary;
 
   ctx.save();
   ctx.translate(bx + wobble, by);
   if (p.skillT > 0) {
     ctx.rotate(Math.sin(p.skillT * 28) * 0.28);
   }
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
 
-  // Legs (shorts -> socks -> boots)
-  const drawLeg = (side: -1 | 1, phase: number, extraKick: number) => {
-    const hipX = side * 4.5;
-    const hipY = 1;
-    const footX = hipX + phase * 6.5 * p.fx + extraKick * p.fx;
-    const footY = 12 - Math.max(0, -phase) * 3.2 + extraKick * p.fy * 0.35;
-    const kneeX = lerp(hipX, footX, 0.5);
-    const kneeY = lerp(hipY, footY, 0.52);
-
-    ctx.lineCap = "round";
-    // Thigh / skin
-    ctx.strokeStyle = p.skin;
-    ctx.lineWidth = 4.6;
+  // Legs: shorts -> skin -> socks -> boots
+  for (let s = 0; s < 2; s++) {
+    const o = s * 6;
+    const hx = P[o];
+    const hy = P[o + 1];
+    const kx = P[o + 2];
+    const ky = P[o + 3];
+    const ax = P[o + 4];
+    const ay = P[o + 5];
+    // Thigh: shorts over the top half, skin down to the knee
+    const mx = lerp(hx, kx, 0.58);
+    const my = lerp(hy, ky, 0.58);
+    taperedLimb(ctx, hx, hy, mx, my, 5.6, 5.0, shorts);
+    taperedLimb(ctx, mx, my, kx, ky, 5.0, 3.9, p.skin);
+    // Sock: knee to ankle, with a trim band at the top
+    taperedLimb(ctx, kx, ky, ax, ay, 4.2, 3.3, sock);
+    taperedLimb(ctx, kx, ky, lerp(kx, ax, 0.22), lerp(ky, ay, 0.22), 4.4, 4.2, kit.secondary);
+    // Boot: toe points in the facing direction
+    const toeX = ax + p.fx * 4.4;
+    const toeY = ay + 0.9 + p.fy * 0.6;
+    taperedLimb(ctx, ax, ay - 1, toeX, toeY, 3.9, 3.2, "#0f172a");
+    ctx.fillStyle = "#1e293b";
     ctx.beginPath();
-    ctx.moveTo(hipX, hipY);
-    ctx.lineTo(kneeX, kneeY);
-    ctx.stroke();
-    // Sock
-    ctx.strokeStyle = isGk ? "#1e293b" : kit.secondary === "#111827" ? "#1f2937" : kit.secondary;
-    ctx.lineWidth = 4.2;
-    ctx.beginPath();
-    ctx.moveTo(kneeX, kneeY);
-    ctx.lineTo(footX, footY);
-    ctx.stroke();
-    // Boot
-    ctx.fillStyle = "#0f172a";
-    ctx.beginPath();
-    ctx.ellipse(footX + p.fx * 1.8, footY + 0.8, 3.6, 2.2, 0, 0, Math.PI * 2);
+    ctx.ellipse(toeX, toeY + 0.9, 3.2, 1.3, 0, 0, Math.PI * 2);
     ctx.fill();
-  };
+  }
 
-  drawLeg(-1, stride, p.fx < 0 ? kickExt : 0);
-  drawLeg(1, -stride, p.fx >= 0 ? kickExt : 0);
-
-  // Shorts
-  rr(ctx, -9 + lean * 0.3, -3, 18, 8.5, 3);
+  // Shorts (with a hem trim) sit on the hips
+  rr(ctx, -9.5 + lean * 0.3, -3, 19, 9, 3.2);
   ctx.fillStyle = shorts;
   ctx.fill();
+  ctx.strokeStyle = isGk ? "rgba(0,0,0,0.3)" : kit.secondary;
+  ctx.lineWidth = 1.3;
+  ctx.beginPath();
+  ctx.moveTo(-9 + lean * 0.3, 5.2);
+  ctx.lineTo(9.4 + lean * 0.3, 5.2);
+  ctx.stroke();
 
-  // Back arm
-  const armSwing = -stride * 6.5;
-  const drawArm = (side: -1 | 1, sw: number) => {
-    const sx = side * 9.5 + lean * 0.7;
-    const sy = -14;
-    let ex: number;
-    let ey: number;
-    if (p.celebrateT > 0) {
-      // Arms raised triumphantly!
-      ex = sx + side * 6;
-      ey = sy - 11 + Math.sin(t * 14 + side) * 2;
-    } else {
-      ex = sx + side * 2.5 + sw * p.fx * 0.6;
-      ey = sy + 10 + sw * 0.35;
-    }
-    ctx.lineCap = "round";
-    ctx.strokeStyle = isGk ? kit.gkColor : kit.primary;
-    ctx.lineWidth = 4.6;
-    ctx.beginPath();
-    ctx.moveTo(sx, sy);
-    ctx.lineTo(lerp(sx, ex, 0.5), lerp(sy, ey, 0.5));
-    ctx.stroke();
-    ctx.strokeStyle = p.skin;
-    ctx.lineWidth = 3.6;
-    ctx.beginPath();
-    ctx.moveTo(lerp(sx, ex, 0.45), lerp(sy, ey, 0.45));
-    ctx.lineTo(ex, ey);
-    ctx.stroke();
+  // Arms: short sleeve (kit colour), skin forearm, hand / glove
+  for (let s = 0; s < 2; s++) {
+    const o = 12 + s * 6;
+    const shx = P[o];
+    const shy = P[o + 1];
+    const elx = P[o + 2];
+    const ely = P[o + 3];
+    const hx = P[o + 4];
+    const hy = P[o + 5];
+    const sleeveX = lerp(shx, elx, 0.5);
+    const sleeveY = lerp(shy, ely, 0.5);
+    taperedLimb(ctx, shx + lean * 0.7, shy, sleeveX + lean * 0.7, sleeveY, 6.0, 5.2, armCol);
+    taperedLimb(ctx, sleeveX + lean * 0.7, sleeveY, elx, ely, 5.2, 4.6, armCol);
+    taperedLimb(ctx, elx, ely, hx, hy, 4.4, 3.2, p.skin);
     if (isGk) {
       ctx.fillStyle = "#ffffff";
+      ctx.strokeStyle = "#64748b";
+      ctx.lineWidth = 0.9;
       ctx.beginPath();
-      ctx.arc(ex, ey, 2.7, 0, Math.PI * 2);
+      ctx.arc(hx, hy, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = p.skin;
+      ctx.beginPath();
+      ctx.arc(hx, hy, 2.5, 0, Math.PI * 2);
       ctx.fill();
     }
-  };
-  drawArm(-1, armSwing);
-  drawArm(1, -armSwing);
+  }
 
-  // Sculpted jersey torso (with kit pattern!)
+  // Sculpted jersey torso (kit pattern, slight chest rise when idle)
+  const breatheK = 1 + meta.breathe * 0.012;
   const tx = -10.5 + lean * 0.65;
   const ty = -18;
   const tw = 21;
-  const th = 17;
+  const th = 17 * breatheK;
+  // Neck
+  ctx.fillStyle = p.skin;
+  rr(ctx, lean * 0.65 - 2.6, -20.5, 5.2, 4.6, 1.8);
+  ctx.fill();
   ctx.save();
   rr(ctx, tx, ty, tw, th, 6);
   ctx.clip();
   fillJerseyPattern(ctx, kit, isGk, tx, ty, tw, th);
+  // Chest highlight (upper left) and hem shade
+  ctx.fillStyle = "rgba(255,255,255,0.1)";
+  ctx.fillRect(tx + 2, ty + 1.5, 3.2, th * 0.7);
+  ctx.fillStyle = "rgba(0,0,0,0.12)";
+  ctx.fillRect(tx, ty + th - 3.5, tw, 3.5);
   ctx.restore();
   rr(ctx, tx, ty, tw, th, 6);
   ctx.strokeStyle = "rgba(0,0,0,0.38)";
   ctx.lineWidth = 1.4;
   ctx.stroke();
 
-  // Collar
+  // Collar (crew neck)
   ctx.strokeStyle = isGk ? "#0f172a" : kit.secondary;
   ctx.lineWidth = 1.8;
   ctx.beginPath();
