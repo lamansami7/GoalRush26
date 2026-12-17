@@ -299,11 +299,21 @@ export function packInput(i: InputState): [number, number, 0 | 1, 0 | 1] {
   return [r2(i.mx), r2(i.my), i.sprint ? 1 : 0, i.shootHeld ? 1 : 0];
 }
 
-export function applyHeldInput(i: InputState, d: [number, number, 0 | 1, 0 | 1]) {
-  i.mx = d[0];
-  i.my = d[1];
+/**
+ * Apply a held-input message from the guest. The guest is untrusted, so
+ * malformed payloads are ignored and axes are clamped to [-1, 1]. Without
+ * this, a NaN or huge axis would corrupt the host's authoritative simulation.
+ */
+export function applyHeldInput(i: InputState, d: unknown) {
+  if (!Array.isArray(d) || d.length < 4) return;
+  i.mx = sanitizeAxis(d[0]);
+  i.my = sanitizeAxis(d[1]);
   i.sprint = d[2] === 1;
   i.shootHeld = d[3] === 1;
+}
+
+export function sanitizeAxis(v: unknown): number {
+  return typeof v === "number" && Number.isFinite(v) ? clamp(v, -1, 1) : 0;
 }
 
 export function applyEdge(i: InputState, k: EdgeKey) {
