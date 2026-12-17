@@ -56,6 +56,9 @@ import {
   type PhraseMemory,
 } from "../game/commentary";
 import { AUDIO_LEVELS_KEY, parseAudioLevels, setLevel, type AudioLevels } from "../game/audioSettings";
+import { UI_PREFS_KEY, defaultUiPrefs, parseUiPrefs, resolveTouch, serializeUiPrefs, type UiPrefs } from "../game/uiPrefs";
+import SettingsPanel from "./SettingsPanel";
+import ControlsPanel from "./ControlsPanel";
 
 /** Commentary context read from the live game (used only for spoken lines). */
 function commentaryContext(g: Game): CommentaryContext {
@@ -458,8 +461,29 @@ export default function SoccerGame({ storageScope, accountActions, cloudTrophies
   const [netInfo, setNetInfo] = useState<{ isHost: boolean; peerName: string } | null>(null);
   const [netPing, setNetPing] = useState<number | null>(null);
 
-  const [isTouch, setIsTouch] = useState(false);
+  const [detectedTouch, setDetectedTouch] = useState(false);
+  // Interface preferences: reduced motion, screen shake and the touch-control override
+  const [prefs, setPrefs] = useState<UiPrefs>(() => {
+    let reduced = false;
+    try {
+      reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    } catch {
+      /* matchMedia unavailable */
+    }
+    try {
+      return parseUiPrefs(localStorage.getItem(UI_PREFS_KEY), reduced);
+    } catch {
+      return defaultUiPrefs(reduced);
+    }
+  });
+  const prefsRef = useRef(prefs);
+  prefsRef.current = prefs;
+  const isTouch = resolveTouch(prefs.touchControls, detectedTouch);
   const isTouchRef = useRef(false);
+  isTouchRef.current = isTouch;
+  const [pauseSub, setPauseSub] = useState<"settings" | "controls" | null>(null);
+  const pauseSubRef = useRef(pauseSub);
+  pauseSubRef.current = pauseSub;
   const [portrait, setPortrait] = useState(false);
   const [portraitDismissed, setPortraitDismissed] = useState(false);
 
@@ -505,14 +529,26 @@ export default function SoccerGame({ storageScope, accountActions, cloudTrophies
     voiceRef.current?.setEnabled(config.sound);
   }, [config.sound]);
 
+  // Interface preferences: persist, and calm CSS motion when requested
+  useEffect(() => {
+    document.documentElement.classList.toggle("reduce-motion", prefs.reducedMotion);
+    try {
+      localStorage.setItem(UI_PREFS_KEY, serializeUiPrefs(prefs));
+    } catch {
+      /* preferences are optional */
+    }
+  }, [prefs]);
+
+  useEffect(() => {
+    if (!paused) setPauseSub(null);
+  }, [paused]);
+
   // Touch & orientation detection
   useEffect(() => {
     const mq = window.matchMedia("(pointer: coarse)");
     const forceTouch = new URLSearchParams(window.location.search).has("touch");
     const update = () => {
-      const touch = forceTouch || mq.matches || navigator.maxTouchPoints > 0;
-      setIsTouch(touch);
-      isTouchRef.current = touch;
+      setDetectedTouch(forceTouch || mq.matches || navigator.maxTouchPoints > 0);
     };
     update();
     mq.addEventListener?.("change", update);
@@ -604,6 +640,11 @@ export default function SoccerGame({ storageScope, accountActions, cloudTrophies
 
     const onKeyDown = (e: KeyboardEvent) => {
       if ((screenRef.current !== "match" && screenRef.current !== "penalties") || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.code === "Tab") return;
+      // Escape closes an open pause sub-panel first; the match stays paused
+      if (pauseSubRef.current && e.code === "Escape") {
+        setPauseSub(null);
+        return;
+      }
       const target = e.target instanceof Element ? e.target : null;
       if (target?.closest("input, select, textarea, [contenteditable]")) return;
       if ((e.code === "Space" || e.code === "Enter") && target?.closest("button, a")) return;
@@ -1016,7 +1057,11 @@ export default function SoccerGame({ storageScope, accountActions, cloudTrophies
       if (invalidated || active !== lastDrawnGame || drawMode !== lastDrawnMode ||
           active.cameraMode !== lastDrawnCamera || lastDrawnSnapshot !== netSnapCountRef.current ||
           drawMode === "match" || (menu && now - lastDraw >= 1000 / 15)) {
-        renderScene(ctx, active, w, h, dpr, { radar: !isTouchRef.current && !menu, economy: activeQuality === "economy" });
+        renderScene(ctx, active, w, h, dpr, {
+          radar: !isTouchRef.current && !menu,
+          economy: activeQuality === "economy",
+          calm: prefsRef.current.reducedMotion || !prefsRef.current.screenShake,
+        });
         invalidated = false;
         lastDraw = now;
         lastDrawnGame = active;
@@ -1568,6 +1613,8 @@ export default function SoccerGame({ storageScope, accountActions, cloudTrophies
           audioLevels={audioLevels}
           onAudioLevelChange={(key, value) => setAudioLevels((cur) => setLevel(cur, key, value))}
           onToggleSound={toggleSound}
+          prefs={prefs}
+          onChangePrefs={setPrefs}
           config={config}
           setConfig={setConfig}
           onStart={handleMenuStart}
@@ -1974,7 +2021,7 @@ export default function SoccerGame({ storageScope, accountActions, cloudTrophies
           )}
           {showPauseOverlay && !(netInfo && !netInfo.isHost) && (
             <div className="anim-overlay absolute inset-0 z-40 flex items-center justify-center bg-slate-950/72 p-4 backdrop-blur-sm">
-              <div className="anim-card-up w-full max-w-sm rounded-[26px] border border-white/15 bg-gradient-to-b from-slate-900 to-slate-950 p-6 text-center shadow-2xl">
+              <div className="anim-card-up nice-scroll max-h-full w-full max-w-sm overflow-y-auto rounded-[26px] border border-white/15 bg-gradient-to-b from-slate-900 to-slate-950 p-6 text-center shadow-2xl">
                 <h2 className="font-display text-7xl leading-none text-white">PAUSED</h2>
                 <p className="mt-1 text-xs font-bold tracking-wider text-white/55">
                   {hud.home.name} {hud.scoreHome}–{hud.scoreAway} {hud.away.name}
@@ -2003,10 +2050,26 @@ export default function SoccerGame({ storageScope, accountActions, cloudTrophies
                   >
                     CAMERA: {CAMERA_LABEL[hud.cameraMode]}
                   </button>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setPauseSub("settings")}
+                      className="min-h-[44px] rounded-2xl border border-white/15 bg-white/10 py-2.5 text-xs font-black tracking-[0.2em] text-white hover:bg-white/15"
+                    >
+                      SETTINGS
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPauseSub("controls")}
+                      className="min-h-[44px] rounded-2xl border border-white/15 bg-white/10 py-2.5 text-xs font-black tracking-[0.2em] text-white hover:bg-white/15"
+                    >
+                      CONTROLS
+                    </button>
+                  </div>
                   <button
                     type="button"
                     onClick={toggleSound}
-                    className="flex w-full items-center justify-center gap-2 rounded-2xl border border-white/15 bg-white/10 py-2.5 text-xs font-black tracking-[0.2em] text-white hover:bg-white/15"
+                    className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-2xl border border-white/15 bg-white/10 py-2.5 text-xs font-black tracking-[0.2em] text-white hover:bg-white/15"
                   >
                     <span>SOUND: {config.sound ? "ON" : "OFF"}</span>
                     <SoundIcon on={config.sound} />
@@ -2021,6 +2084,36 @@ export default function SoccerGame({ storageScope, accountActions, cloudTrophies
                 </div>
               </div>
             </div>
+          )}
+
+          {/* ======================= PAUSE SUB-PANELS (live settings) ======================= */}
+          {showPauseOverlay && pauseSub === "settings" && (
+            <SettingsPanel
+              audioLevels={audioLevels}
+              onAudioLevelChange={(key, value) => setAudioLevels((cur) => setLevel(cur, key, value))}
+              sound={config.sound}
+              onToggleSound={toggleSound}
+              graphics={graphics}
+              onChangeGraphics={changeGraphics}
+              camera={hud.cameraMode}
+              onChangeCamera={(c) => {
+                // Camera applies immediately to the running match and to the next one
+                const g = gameRef.current;
+                if (g) {
+                  g.cameraMode = c;
+                  g.uiVersion++;
+                }
+                setConfig((prev) => ({ ...prev, camera: c }));
+              }}
+              prefs={prefs}
+              onChangePrefs={setPrefs}
+              inMatch
+              onOpenControls={() => setPauseSub("controls")}
+              onClose={() => setPauseSub(null)}
+            />
+          )}
+          {showPauseOverlay && pauseSub === "controls" && (
+            <ControlsPanel localVs={hud.twoPlayer} onClose={() => setPauseSub(null)} />
           )}
 
           {/* ======================= HALF TIME ======================= */}

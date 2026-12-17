@@ -4,8 +4,11 @@
 
 import { useState, type ReactNode } from "react";
 import type { AudioLevels } from "../game/audioSettings";
+import type { UiPrefs } from "../game/uiPrefs";
+import AboutPanel from "./AboutPanel";
+import ControlsPanel from "./ControlsPanel";
+import SettingsPanel from "./SettingsPanel";
 import {
-  CameraMode,
   DIFFICULTY,
   Difficulty,
   FORMATIONS,
@@ -32,14 +35,17 @@ interface Props {
   onToggleSound: () => void;
   audioLevels: AudioLevels;
   onAudioLevelChange: (key: keyof AudioLevels, value: number) => void;
+  prefs: UiPrefs;
+  onChangePrefs: (next: UiPrefs) => void;
 }
 
-const AUDIO_SLIDERS: { key: keyof AudioLevels; label: string }[] = [
-  { key: "master", label: "Master" },
-  { key: "crowd", label: "Crowd" },
-  { key: "sfx", label: "Effects" },
-  { key: "commentary", label: "Commentary" },
-];
+type View = "title" | "setup";
+type Overlay = "settings" | "controls" | "about" | null;
+
+const TITLE_PRIMARY =
+  "flex min-h-[56px] w-full items-center justify-center gap-3 rounded-2xl border-b-4 border-green-800 bg-gradient-to-b from-green-400 to-green-600 font-display text-2xl tracking-[0.12em] text-white shadow-lg transition active:scale-[0.98]";
+const TITLE_SECONDARY =
+  "flex min-h-[52px] w-full items-center justify-center rounded-2xl border border-white/15 bg-white/[0.06] font-display text-xl tracking-[0.12em] text-white/90 transition hover:bg-white/12 active:scale-[0.98]";
 
 const MODES: { id: GameMode; label: string; tag: string }[] = [
   { id: "quick", label: "QUICK MATCH", tag: "1P vs AI" },
@@ -90,19 +96,9 @@ function FormationMini({ id, active }: { id: FormationId; active: boolean }) {
   );
 }
 
-export default function MenuScreen({ config, setConfig, onStart, cupsWon, onOpenClubhouse, accountActions, graphics, onChangeGraphics, onToggleSound, audioLevels, onAudioLevelChange }: Props) {
-  const [showControls, setShowControls] = useState(false);
-  const [fullscreenError, setFullscreenError] = useState("");
-
-  async function toggleFullscreen() {
-    setFullscreenError("");
-    try {
-      if (document.fullscreenElement) await document.exitFullscreen();
-      else await document.documentElement.requestFullscreen();
-    } catch {
-      setFullscreenError("This browser could not switch fullscreen mode.");
-    }
-  }
+export default function MenuScreen({ config, setConfig, onStart, cupsWon, onOpenClubhouse, accountActions, graphics, onChangeGraphics, onToggleSound, audioLevels, onAudioLevelChange, prefs, onChangePrefs }: Props) {
+  const [view, setView] = useState<View>("title");
+  const [overlay, setOverlay] = useState<Overlay>(null);
   const home = TEAMS[config.home] ?? TEAMS[0];
   const away = TEAMS[config.away] ?? TEAMS[1];
   const [homeKit, awayKit] = resolveKits(home, away);
@@ -242,7 +238,55 @@ export default function MenuScreen({ config, setConfig, onStart, cupsWon, onOpen
 
   return (
     <div className="absolute inset-0 z-20 overflow-x-hidden overflow-y-auto overscroll-contain bg-gradient-to-b from-[#030d09]/85 via-[#04120c]/58 to-[#020906]/92 nice-scroll">
-      <div className="mx-auto flex min-h-full w-full max-w-5xl flex-col items-center justify-center px-3 py-4 sm:px-5 sm:py-6">
+      {view === "title" ? (
+        <div key="title" className="anim-card-up mx-auto flex min-h-full w-full max-w-md flex-col items-center justify-center gap-7 px-5 py-10 text-center">
+          <div className="flex flex-col items-center gap-3">
+            <BallIcon size={58} className="anim-float drop-shadow-[0_8px_20px_rgba(250,204,21,0.35)]" />
+            <h1 className="title-gradient font-display text-[clamp(2.6rem,11vw,5.5rem)] leading-none">GOAL RUSH 26</h1>
+            <p className="text-[11px] font-black tracking-[0.3em] text-emerald-300/90">CHAMPIONSHIP EDITION</p>
+          </div>
+          <nav aria-label="Main menu" className="grid w-full gap-2.5">
+            <button type="button" data-autofocus onClick={() => setView("setup")} className={TITLE_PRIMARY}>
+              <BallIcon size={26} />
+              PLAY
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setConfig({ ...config, mode: "online" });
+                setView("setup");
+              }}
+              className={TITLE_SECONDARY}
+            >
+              MULTIPLAYER
+            </button>
+            <button type="button" onClick={onOpenClubhouse} className={TITLE_SECONDARY}>
+              CLUBHOUSE
+            </button>
+            <div className="grid grid-cols-3 gap-2.5">
+              <button type="button" onClick={() => setOverlay("settings")} className="min-h-[52px] rounded-2xl border border-white/12 bg-white/[0.04] text-[11px] font-black tracking-[0.18em] text-white/80 transition hover:bg-white/12">
+                SETTINGS
+              </button>
+              <button type="button" onClick={() => setOverlay("controls")} className="min-h-[52px] rounded-2xl border border-white/12 bg-white/[0.04] text-[11px] font-black tracking-[0.18em] text-white/80 transition hover:bg-white/12">
+                CONTROLS
+              </button>
+              <button type="button" onClick={() => setOverlay("about")} className="min-h-[52px] rounded-2xl border border-white/12 bg-white/[0.04] text-[11px] font-black tracking-[0.18em] text-white/80 transition hover:bg-white/12">
+                ABOUT
+              </button>
+            </div>
+          </nav>
+          {accountActions && <div>{accountActions}</div>}
+        </div>
+      ) : (
+        <div key="setup" className="anim-card-up mx-auto flex min-h-full w-full max-w-5xl flex-col items-center justify-center px-3 py-4 sm:px-5 sm:py-6">
+          <div className="flex w-full items-center justify-between gap-2">
+            <button type="button" onClick={() => setView("title")} aria-label="Back to main menu" className="min-h-[44px] rounded-xl border border-white/15 bg-white/[0.06] px-3.5 text-[11px] font-black tracking-[0.2em] text-white/85 transition hover:bg-white/12">
+              ← MENU
+            </button>
+            <button type="button" onClick={() => setOverlay("settings")} aria-label="Open settings" className="min-h-[44px] rounded-xl border border-white/15 bg-white/[0.06] px-3.5 text-[11px] font-black tracking-[0.2em] text-white/85 transition hover:bg-white/12">
+              SETTINGS
+            </button>
+          </div>
         {/* Compact hero header */}
         <div className="flex w-full flex-wrap items-center justify-center gap-3">
           <BallIcon size={46} className="anim-float drop-shadow-[0_8px_20px_rgba(250,204,21,0.35)]" />
@@ -389,28 +433,9 @@ export default function MenuScreen({ config, setConfig, onStart, cupsWon, onOpen
               </div>
             )}
 
-            {/* Camera toggle shown in 2P slot or penalties info */}
-            {config.mode === "2p" && (
-              <div>
-                <h3 className="mb-1.5 text-[10px] font-black tracking-[0.24em] text-white/55">CAMERA</h3>
-                <div className="grid grid-cols-2 gap-1 rounded-xl border border-white/10 bg-black/30 p-1">
-                  {(["wide", "broadcast"] as CameraMode[]).map((c) => (
-                    <button
-                      key={c}
-                      type="button"
-                      data-active={config.camera === c}
-                      onClick={() => setConfig({ ...config, camera: c })}
-                      className="seg-btn rounded-lg py-2 text-[11px] font-extrabold uppercase text-white/85"
-                    >
-                      {c}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
           </div>
 
-          {/* Primary CTA + controls toggle */}
+          {/* Primary CTA */}
           <div className="mt-5 flex flex-col items-center gap-2.5 sm:flex-row sm:justify-center">
             <button
               type="button"
@@ -422,114 +447,35 @@ export default function MenuScreen({ config, setConfig, onStart, cupsWon, onOpen
             </button>
             <button
               type="button"
-              onClick={() => setShowControls((v) => !v)}
-              className="rounded-2xl border border-white/15 bg-white/[0.06] px-5 py-3 text-[11px] font-black tracking-[0.22em] text-white/75 transition hover:bg-white/12"
+              onClick={() => setOverlay("controls")}
+              className="min-h-[44px] rounded-2xl border border-white/15 bg-white/[0.06] px-5 py-3 text-[11px] font-black tracking-[0.22em] text-white/75 transition hover:bg-white/12"
             >
-              {showControls ? "HIDE CONTROLS" : "CONTROLS"}
+              CONTROLS
             </button>
           </div>
-
-          <details className="mt-4 rounded-2xl border border-white/10 bg-white/[0.04] px-4 py-3">
-            <summary className="cursor-pointer text-sm font-bold">Settings</summary>
-            <div className="mt-3 flex flex-wrap items-center gap-3 text-sm">
-              <label className="flex items-center gap-2">
-                Graphics
-                <select value={graphics} onChange={(e) => onChangeGraphics(e.target.value === "economy" ? "economy" : "balanced")}
-                  className="rounded-lg border border-white/20 bg-slate-950 px-2 py-1.5 text-white">
-                  <option value="economy">Economy</option>
-                  <option value="balanced">Balanced</option>
-                </select>
-              </label>
-              <button type="button" onClick={onToggleSound} aria-pressed={config.sound} className="rounded-lg border border-white/20 px-3 py-1.5">
-                Sound {config.sound ? "on" : "off"}
-              </button>
-              {AUDIO_SLIDERS.map(({ key, label }) => (
-                <label key={key} className="flex items-center gap-2">
-                  <span className="w-20 text-white/80">{label}</span>
-                  <input
-                    type="range"
-                    min={0}
-                    max={100}
-                    step={5}
-                    value={Math.round(audioLevels[key] * 100)}
-                    onChange={(e) => onAudioLevelChange(key, Number(e.target.value) / 100)}
-                    aria-label={`${label} volume`}
-                    className="w-28 accent-yellow-300"
-                  />
-                  <span className="w-9 text-right text-xs tabular-nums text-white/60">{Math.round(audioLevels[key] * 100)}</span>
-                </label>
-              ))}
-              {document.fullscreenEnabled && (
-                <button type="button" onClick={toggleFullscreen} className="rounded-lg border border-white/20 px-3 py-1.5">Toggle fullscreen</button>
-              )}
-              {fullscreenError && <p role="status">{fullscreenError}</p>}
-            </div>
-          </details>
-
-          {/* Collapsible Controls Reference */}
-          {showControls && (
-            <div className="anim-card-up mt-4 grid gap-3 sm:grid-cols-2">
-              <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-3.5">
-                <h4 className="mb-2 text-[10px] font-black tracking-[0.24em] text-yellow-300">
-                  {config.mode === "2p" ? "PLAYER 1 (GOLD)" : "KEYBOARD CONTROLS"}
-                </h4>
-                <div className="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-1.5 text-[12px] font-semibold text-white/75">
-                  <span className="flex gap-1">
-                    <span className="kbd">WASD</span>
-                    {config.mode !== "2p" && <span className="kbd">Arrows</span>}
-                  </span>
-                  <span>Move / Aim shot corner</span>
-                  <span className="kbd w-fit">Shift</span>
-                  <span>Sprint</span>
-                  <span className="kbd w-fit">{config.mode === "2p" ? "F" : "Space / J"}</span>
-                  <span>Pass (or switch/poke off-ball)</span>
-                  <span className="kbd w-fit">{config.mode === "2p" ? "G" : "K / X"}</span>
-                  <span>Shoot · release in green zone for PERFECT!</span>
-                  <span className="kbd w-fit">{config.mode === "2p" ? "H" : "L / C"}</span>
-                  <span>Through ball / Cross from wide</span>
-                  <span className="kbd w-fit">E</span>
-                  <span>Slide tackle (or Skill Feint on-ball!)</span>
-                  <span className="kbd w-fit">Q</span>
-                  <span>Switch player · 1/2/3 Tactics · V Camera</span>
-                </div>
-              </div>
-              <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-3.5">
-                {config.mode === "2p" ? (
-                  <>
-                    <h4 className="mb-2 text-[10px] font-black tracking-[0.24em] text-cyan-300">PLAYER 2 (CYAN)</h4>
-                    <div className="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-1.5 text-[12px] font-semibold text-white/75">
-                      <span className="kbd w-fit">Arrows</span>
-                      <span>Move / Aim shot corner</span>
-                      <span className="kbd w-fit">RShift</span>
-                      <span>Sprint</span>
-                      <span className="kbd w-fit">J</span>
-                      <span>Pass (or switch/poke off-ball)</span>
-                      <span className="kbd w-fit">K</span>
-                      <span>Shoot · hold &amp; release in green zone</span>
-                      <span className="kbd w-fit">L</span>
-                      <span>Through ball / Cross</span>
-                      <span className="kbd w-fit">U</span>
-                      <span>Slide tackle / Skill Feint</span>
-                      <span className="kbd w-fit">O</span>
-                      <span>Switch player</span>
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <h4 className="mb-2 text-[10px] font-black tracking-[0.24em] text-sky-300">PRO TIPS &amp; TOUCH</h4>
-                    <div className="space-y-1.5 text-[12px] font-semibold leading-relaxed text-white/75">
-                      <p>Hold <strong className="text-white">Shoot</strong> and release inside the <strong className="text-emerald-300">green sweet spot</strong> for a golden curving rocket.</p>
-                      <p>Press <strong className="text-white">E</strong> on the ball for a <strong className="text-cyan-300">Skill Feint</strong> that dodges slide tackles. Avoid sliding from behind to dodge cards!</p>
-                      <p>In <strong className="text-white">Penalties</strong>, click/tap or use WASD + Space to aim, lock power, and dive your keeper.</p>
-                      <p>On mobile, push the left stick to the rim to sprint; buttons adapt automatically.</p>
-                    </div>
-                  </>
-                )}
-              </div>
-            </div>
-          )}
         </div>
-      </div>
+        </div>
+      )}
+
+      {overlay === "settings" && (
+        <SettingsPanel
+          audioLevels={audioLevels}
+          onAudioLevelChange={onAudioLevelChange}
+          sound={config.sound}
+          onToggleSound={onToggleSound}
+          graphics={graphics}
+          onChangeGraphics={onChangeGraphics}
+          camera={config.camera}
+          onChangeCamera={(c) => setConfig({ ...config, camera: c })}
+          prefs={prefs}
+          onChangePrefs={onChangePrefs}
+          inMatch={false}
+          onOpenControls={() => setOverlay("controls")}
+          onClose={() => setOverlay(null)}
+        />
+      )}
+      {overlay === "controls" && <ControlsPanel localVs={config.mode === "2p"} onClose={() => setOverlay(null)} />}
+      {overlay === "about" && <AboutPanel onClose={() => setOverlay(null)} />}
     </div>
   );
 }
