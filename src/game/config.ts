@@ -736,6 +736,8 @@ export interface ReplayFrame {
   netAmp: number;
   netTeam: 0 | 1 | null;
   netY: number;
+  /** Engine time (seconds) of this frame; used to align guest replays. */
+  time?: number;
 }
 
 export type GameEventType =
@@ -814,11 +816,11 @@ export interface MatchStats {
 
 export interface PendingOffside {
   team: 0 | 1;
-  /** Signed distance past halfway line (positive = opponent half). */
+  /** Attacking player ids that were in an offside position when the ball was played. */
+  ids: number[];
+  /** Oriented offside-line depth at the moment of the pass. */
   linePos: number;
-  kickerPos: number;
-  receiverId: number | null;
-  receiverStartPos: number;
+  /** Match time (seconds) when the pass was made. */
   time: number;
 }
 
@@ -853,6 +855,9 @@ export interface PlayerControlState {
   aimPreview: AimPreview | null;
   passTargetId: number | null;
   nextSwitchId: number | null;
+  /** Receiver of a pass in flight; auto-switch must not move the cursor off them. */
+  passLockId: number | null;
+  passLockT: number;
 }
 
 export interface MotmInfo {
@@ -901,10 +906,14 @@ export interface Game {
   goalLog: GoalRecord[];
   cardLog: CardRecord[];
   restart: RestartInfo | null;
+  /** True until the first kick after a throw-in, corner or goal kick (offside exempt). */
+  offsideExempt: boolean;
   ctrl: [PlayerControlState, PlayerControlState];
   aiChaser: [number, number];
   aiSecond: [number, number];
   kickGrace: number;
+  /** Debounce for woodwork sound/FX so one hit fires one event. */
+  woodworkCd: number;
   hitstop: number;
   snapBuf: ReplayFrame[];
   replay: { frames: ReplayFrame[]; i: number; speed: number; goalTeam: 0 | 1; paused: boolean } | null;
@@ -920,6 +929,8 @@ export interface Game {
   crowdExcite: number; // 0..1 for animated crowd bounce
   lastPassTeam: 0 | 1 | null;
   lastPassTime: number;
+  /** Intended receiver of the pass in flight (AI runs onto it). */
+  passTargetId: number | null;
 }
 
 export interface InputState {

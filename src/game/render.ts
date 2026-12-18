@@ -2042,6 +2042,17 @@ function lerpSnap(a: PlayerSnap, b: PlayerSnap, t: number): PlayerSnap {
 
 // ----------------------------- main render -----------------------------
 
+interface DepthItem {
+  y: number;
+  p: Player | null;
+  slot: 0 | 1 | null;
+  passTarget: boolean;
+  nextSwitch: boolean;
+}
+// Reused scratch buffers keep the per-frame draw path allocation-free.
+const depthPool: DepthItem[] = [];
+const depthOrder: DepthItem[] = [];
+
 export interface RenderOpts {
   radar: boolean;
   economy: boolean;
@@ -2153,24 +2164,44 @@ export function renderScene(
   } else {
     drawParticles(ctx, g, false);
 
-    // Depth-sort players + referee together by y
-    const items: { y: number; draw: () => void }[] = [];
+    // Depth-sort players + referee together by y, reusing scratch objects.
+    let count = 0;
     for (const p of g.players) {
       if (p.sentOff) continue;
+      let item = depthPool[count];
+      if (!item) {
+        item = { y: 0, p: null, slot: null, passTarget: false, nextSwitch: false };
+        depthPool[count] = item;
+      }
       let slot: 0 | 1 | null = null;
       if (!g.attract && g.humanTeam === 0 && p.team === 0 && p.id === g.ctrl[0].controlledId) slot = 0;
       else if (g.twoPlayer && p.team === 1 && p.id === g.ctrl[1].controlledId) slot = 1;
-      const isPT =
+      item.y = p.y;
+      item.p = p;
+      item.slot = slot;
+      item.passTarget =
         (!g.attract && p.id === g.ctrl[0].passTargetId) ||
         (g.twoPlayer && p.id === g.ctrl[1].passTargetId);
-      const isNS =
+      item.nextSwitch =
         (!g.attract && p.id === g.ctrl[0].nextSwitchId && g.ball.ownerId !== g.ctrl[0].controlledId) ||
         (g.twoPlayer && p.id === g.ctrl[1].nextSwitchId && g.ball.ownerId !== g.ctrl[1].controlledId);
-      items.push({ y: p.y, draw: () => drawPlayer(ctx, g, p, slot, isPT, isNS) });
+      depthOrder[count++] = item;
     }
-    items.push({ y: g.referee.y, draw: () => drawReferee(ctx, g) });
-    items.sort((a, b) => a.y - b.y);
-    for (const it of items) it.draw();
+    let refItem = depthPool[count];
+    if (!refItem) {
+      refItem = { y: 0, p: null, slot: null, passTarget: false, nextSwitch: false };
+      depthPool[count] = refItem;
+    }
+    refItem.y = g.referee.y;
+    refItem.p = null;
+    depthOrder[count++] = refItem;
+    depthOrder.length = count;
+    depthOrder.sort((a, b) => a.y - b.y);
+    for (let i = 0; i < count; i++) {
+      const it = depthOrder[i];
+      if (it.p) drawPlayer(ctx, g, it.p, it.slot, it.passTarget, it.nextSwitch);
+      else drawReferee(ctx, g);
+    }
 
     drawBall(ctx, g);
     drawAimGuides(ctx, g);
@@ -2231,7 +2262,9 @@ export function renderScene(
     const fs = Math.round(clamp(barH * 0.48, 16, 32));
     const pulse = 0.45 + 0.55 * Math.sin(g.time * 7);
 
-    ctx.fillStyle = `rgba(239, 68, 68, ${pulse})`;
+    ctx.fillStyle = g.replay.paused
+      ? "rgba(250, 204, 21, 0.95)"
+      : `rgba(239, 68, 68, ${pulse})`;
     ctx.beginPath();
     ctx.arc(28, midY, Math.max(5, fs * 0.22), 0, Math.PI * 2);
     ctx.fill();
@@ -2256,7 +2289,7 @@ export function renderScene(
 
     ctx.textAlign = "right";
     ctx.font = `${Math.round(fs * 0.72)}px "Bebas Neue", Impact, sans-serif`;
-    ctx.fillStyle = "#fde047";
-    ctx.fillText("SLOW-MO  0.4×", vw - 24, midY + 1);
+    ctx.fillStyle = g.replay.paused ? "#f8fafc" : "#fde047";
+    ctx.fillText(g.replay.paused ? "PAUSED" : `SLOW-MO  ${g.replay.speed.toFixed(1)}×`, vw - 24, midY + 1);
   }
 }
