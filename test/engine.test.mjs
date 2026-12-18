@@ -95,6 +95,19 @@ test('offside helpers judge depth, all offside attackers and restart exemptions'
   const ids = laws.offsidePositionIds(g, kicker).sort((a, b) => a - b);
   assert.deepEqual(ids, [6, 7], 'every attacker beyond the line and ball is tracked');
 
+  // Law 11 does not exempt goalkeepers, either as kicker or as an attacker.
+  const gk0 = byId(g, 1);
+  gk0.x = 1100;
+  gk0.y = 180;
+  assert.ok(laws.offsidePositionIds(g, kicker).includes(1), 'an advanced goalkeeper can be offside');
+  gk0.x = 700;
+  gk0.y = CY;
+  assert.deepEqual(
+    laws.offsidePositionIds(g, gk0).sort((a, b) => a - b),
+    [6, 7],
+    'a goalkeeper kicker still has offside teammates',
+  );
+
   const pending = { team: 0, ids, time: 10 };
   assert.equal(laws.isOffsideOffence(pending, { id: 6, team: 0 }, 11), true);
   assert.equal(laws.isOffsideOffence(pending, { id: 5, team: 0 }, 11), false, 'onside player is not flagged');
@@ -480,6 +493,128 @@ test('a charged shot uses a solved arc, registers as a perfect strike and can sc
   assert.equal(g.stats.goals[0], 1);
   assert.ok(g.ball.z > 0 && g.ball.z < GOAL.height, `ball crosses the line in the air (z=${g.ball.z.toFixed(1)})`);
   assert.equal(g.goalLog[0]?.tag, 'PERFECT');
+});
+
+test('a standing-tackle foul ends the live tick before the new taker can pass', () => {
+  const g = quietPlaying({ twoPlayer: false });
+  parkAll(g, [4, 14]);
+  const defender = byId(g, 4);
+  const carrier = byId(g, 14);
+  Object.assign(defender, { x: 618, y: 300, vx: 0, vy: 0, fx: 1, fy: 0, stunT: 0, tackleCd: 0, kickCd: 0, slideT: 0 });
+  Object.assign(carrier, { x: 600, y: 300, vx: 0, vy: 0, fx: -1, fy: 0, stunT: 0, kickCd: 0, slideT: 0 });
+  g.ctrl[0].controlledId = defender.id;
+  Object.assign(g.ball, {
+    x: carrier.x - 22, y: carrier.y, z: 0, vx: 0, vy: 0, vz: 0, spin: 0,
+    ownerId: carrier.id, lastKickerId: carrier.id, lastTouchTeam: 1, noCatchUntil: 0, trail: [],
+  });
+  g.kickGrace = 0;
+  g.lastPassTeam = null;
+  g.offside = null;
+
+  // First roll misses the ball, second commits the mistimed challenge.
+  const original = Math.random;
+  const rolls = [0.99, 0];
+  Math.random = () => (rolls.length ? rolls.shift() : 0);
+  const pick = idle();
+  pick.passQueued = true;
+  try {
+    stepGame(g, pick, DT, idle());
+  } finally {
+    Math.random = original;
+  }
+
+  assert.equal(g.phase, 'restart');
+  assert.equal(g.restart?.kind, 'freekick');
+  assert.equal(g.restart?.team, 1);
+  assert.equal(g.stats.fouls[0], 1);
+  assert.equal(g.stats.passes[1], 0, 'the new taker must not pass during the same tick');
+  assert.equal(g.ball.ownerId, g.restart?.takerId, 'ball waits on the free-kick spot');
+});
+
+test('a shot records an offside snapshot so a rebound to an offside attacker is flagged', () => {
+  const g = quietPlaying({ twoPlayer: false });
+  parkAll(g, [6, 7, 8, 9, 10]);
+  const lurker = byId(g, 6);
+  const shooter = byId(g, 7);
+  const gk = byId(g, 8);
+  const d1 = byId(g, 9);
+  const d2 = byId(g, 10);
+  for (const p of [lurker, shooter, gk, d1, d2]) {
+    p.stunT = 0;
+    p.vx = 0;
+    p.vy = 0;
+    p.kickCd = 0;
+    p.slideT = 0;
+    p.diveT = 0;
+  }
+  Object.assign(shooter, { x: 900, y: CY, fx: 1, fy: 0 });
+  Object.assign(lurker, { x: 1110, y: 280, fx: 1, fy: 0 });
+  Object.assign(gk, { x: 1260, y: CY });
+  Object.assign(d1, { x: 1000, y: 330 });
+  Object.assign(d2, { x: 1000, y: 510 });
+  g.ctrl[0].controlledId = shooter.id;
+  Object.assign(g.ball, {
+    x: shooter.x + 22, y: CY, z: 0, vx: 0, vy: 0, vz: 0, spin: 0,
+    ownerId: shooter.id, lastKickerId: null, lastTouchTeam: 0,
+    noCatchUntil: 0, noCatchPlayerId: null, trail: [],
+  });
+  g.lastPassTeam = null;
+  g.lastPassTime = -10;
+  g.offside = null;
+  g.offsideExempt = false;
+  g.kickGrace = 0;
+
+  const shoot = idle();
+  shoot.shootReleaseQueued = true;
+  stepGame(g, shoot, DT, idle());
+  assert.equal(g.phase, 'playing');
+  assert.equal(g.stats.shots[0], 1);
+  assert.equal(g.ball.ownerId, null);
+  assert.ok(g.offside, 'the shot registers an offside snapshot');
+  assert.ok(g.offside.ids.includes(lurker.id), 'the offside attacker is in the snapshot');
+  assert.ok(!g.offside.ids.includes(shooter.id), 'the shooter is not in his own snapshot');
+
+  // The rebound drops to the offside attacker, who touches it.
+  Object.assign(g.ball, {
+    x: lurker.x, y: lurker.y + 8, z: 0, vx: 0, vy: 0, vz: 0, spin: 0,
+    ownerId: null, noCatchUntil: 0, noCatchPlayerId: null, trail: [],
+  });
+  lurker.stunT = 0;
+  lurker.kickCd = 0;
+  stepGame(g, idle(), DT, idle());
+  assert.equal(g.phase, 'restart');
+  assert.equal(g.restart?.kind, 'freekick');
+  assert.equal(g.restart?.team, 1);
+  assert.equal(g.toast?.title, 'OFFSIDE!');
+  assert.equal(g.stats.goals[0], 0);
+});
+
+test('an outfield block clears the pass-receiver lock and pass state', () => {
+  const g = quietPlaying({ twoPlayer: false });
+  parkAll(g, [9]);
+  const blocker = byId(g, 9);
+  Object.assign(blocker, { x: 922, y: 300, vx: 0, vy: 0, fx: 1, fy: 0, stunT: 0.1, slideT: 0, diveT: 0 });
+  const receiver = byId(g, 5);
+  g.ctrl[0].controlledId = receiver.id;
+  g.ctrl[0].passLockId = receiver.id;
+  g.ctrl[0].passLockT = 1.1;
+  g.lastPassTeam = 0;
+  g.lastPassTime = g.time - 0.2;
+  g.passTargetId = receiver.id;
+  g.offside = null;
+  g.kickGrace = 0;
+  Object.assign(g.ball, {
+    x: 900, y: 300, z: 0, vx: 800, vy: 0, vz: 0, spin: 0,
+    ownerId: null, lastKickerId: 4, lastTouchTeam: 0, noCatchUntil: 0, trail: [],
+  });
+  stepGame(g, idle(), DT, idle());
+  assert.ok(g.particles.some((p) => p.kind === 'callout' && p.text === 'BLOCKED!'), 'defender blocks the pass');
+  assert.equal(g.ball.ownerId, null);
+  assert.ok(g.ball.vx < 0, 'ball rebounds off the blocker');
+  assert.equal(g.ctrl[0].passLockId, null);
+  assert.equal(g.ctrl[0].passLockT, 0);
+  assert.equal(g.lastPassTeam, null);
+  assert.equal(g.passTargetId, null);
 });
 
 // ---------------------------------------------------------------- netplay

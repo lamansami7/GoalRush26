@@ -76,14 +76,18 @@ exercise the legacy `match.js` / `ball.js` / `ai.js` engine, not the shipped `en
 - Camera follows the ball in Local VS and online; camera mode is synced to the guest; the replay
   label shows the real speed and `PAUSED` when paused.
 - Netplay validates held input, edge keys, configs and every snapshot field, enforces sequence
-  numbers, rate-limits messages, rejects oversized payloads and rebuilds guest replays from
+  numbers, rate-limits messages, drops oversized payloads and rebuilds guest replays from
   recorded snapshot history instead of a frozen frame. Host remains authoritative.
+- Follow-up review fixes: a foul restart now ends the live tick before any AI player can act;
+  shots register offside snapshots so rebounds to an offside attacker are flagged; Law 11 no
+  longer exempts goalkeepers; blocks and parried saves release the pass-receiver lock.
 - The per-frame player depth sort reuses scratch objects instead of allocating closures each frame.
 
 ## Verification after changes
 
 - `npm run lint`: pass. `npm run typecheck`: pass.
-- `npm test`: 75 pass, 0 fail (61 existing + 14 new direct tests in `test/engine.test.mjs`).
+- `npm test`: 79 pass, 0 fail (61 existing + 18 new direct tests: 17 in `test/engine.test.mjs`
+  and one `NetSession` flood/oversized-payload guard test in `test/live-game.test.mjs`).
 - `npm run test:database`: 1 pass. `npm run build`: pass (production bundle built).
 - Headless benchmark (2-minute bot match per difficulty, same script as baseline):
   per step `0.0293–0.0539 ms` (baseline `0.026–0.051 ms`); `snapBuf` caps at 260 as before.
@@ -92,8 +96,8 @@ exercise the legacy `match.js` / `ball.js` / `ai.js` engine, not the shipped `en
 - Attract-mode AI probe (four 1.5-minute matches, one per difficulty): every match reached
   full-time with finite state, scores `0–1`, `3–2`, `0–2`, `1–0`, pass completion improved from
   roughly 17% before receiver/passer chaser fixes to 37–55% in the same probe.
-- Bundle size: `SoccerGame` chunk 264.91 kB (80.46 kB gzip), up from 252.49 kB (76.05 kB gzip).
-  Main entry unchanged at 215.40 kB (68.28 kB gzip).
+- Bundle size: `SoccerGame` chunk 265.00 kB (80.47 kB gzip), up from 252.49 kB (76.05 kB gzip).
+  Main entry unchanged in size at 215.40 kB (68.28 kB gzip).
 
 ## Remaining gaps
 

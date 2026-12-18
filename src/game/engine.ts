@@ -1123,10 +1123,6 @@ function registerOffside(g: Game, p: Player) {
     g.offside = null;
     return;
   }
-  if (p.role === "gk") {
-    g.offside = null;
-    return;
-  }
   const ids = offsidePositionIds(g, p);
   if (ids.length === 0) {
     g.offside = null;
@@ -1312,7 +1308,7 @@ function executeShot(g: Game, p: Player, power01: number, aimY: number, isHuman:
   if (isAerial) speed *= 1.07;
 
   // Pick the height the ball should reach at the goal line, then solve the
-  // launch velocity for that height under gravity. Norma shots stay under
+  // launch velocity for that height under gravity. Normal shots stay under
   // the bar; overcooked shots climb over it; poor accuracy can hit the bar.
   let targetHeight: number;
   if (overcooked) {
@@ -1351,8 +1347,9 @@ function executeShot(g: Game, p: Player, power01: number, aimY: number, isHuman:
   }
   g.events.push({ type: perfect ? "perfectShoot" : "shoot", power: power01 });
   g.shake = Math.max(g.shake, perfect ? 0.32 : 0.1 + power01 * 0.14);
-  g.offsideExempt = false;
-  g.offside = null;
+  // A shot is playing the ball: snapshot offside attackers in case a rebound
+  // falls to one of them. registerOffside also consumes any restart exemption.
+  registerOffside(g, p);
   if (dGoal < 360) {
     setCommentary(
       g,
@@ -1436,13 +1433,18 @@ function commitFoul(g: Game, offender: Player, victim: Player, cardChance: numbe
   return true;
 }
 
+function releasePassLock(g: Game, team: 0 | 1 | null | undefined) {
+  if (team == null) return;
+  const c = g.ctrl[team];
+  c.passLockId = null;
+  c.passLockT = 0;
+}
+
 function clearLooseBallOffside(g: Game, lostTeam: 0 | 1) {
   if (g.offside && g.offside.team === lostTeam) g.offside = null;
   g.passTargetId = null;
   g.lastPassTeam = null;
-  const c = g.ctrl[lostTeam];
-  c.passLockId = null;
-  c.passLockT = 0;
+  releasePassLock(g, lostTeam);
 }
 
 function doStandingTackle(g: Game, p: Player) {
@@ -2439,8 +2441,10 @@ function tryCapture(g: Game) {
         b.noCatchPlayerId = best.id;
         b.lastTouchTeam = best.team;
         b.lastKickerId = best.id;
+        const passingTeam = g.lastPassTeam;
         g.lastPassTeam = null;
         g.passTargetId = null;
+        releasePassLock(g, passingTeam);
         g.events.push({ type: "save" });
         g.shake = Math.max(g.shake, 0.3);
         g.hitstop = 0.028;
@@ -2475,8 +2479,10 @@ function tryCapture(g: Game) {
     spawnDust(g, b.x, b.y, 6);
     spawnCallout(g, best.x, best.y, "BLOCKED!", "#cbd5e1");
     if (g.offside && g.offside.team !== best.team) g.offside = null;
+    const passingTeam = g.lastPassTeam;
     g.lastPassTeam = null;
     g.passTargetId = null;
+    releasePassLock(g, passingTeam);
     return;
   }
 
@@ -2946,8 +2952,16 @@ function stepPlaying(g: Game, input1: InputState, input2: InputState, dt: number
   maybeAutoSwitch(g, 0);
   maybeAutoSwitch(g, 1);
 
-  if (isHumanTeam(g, 0)) handleHumanTeam(g, 0, input1, dt);
-  if (isHumanTeam(g, 1)) handleHumanTeam(g, 1, input2, dt);
+  // A foul or other restart ends the live tick immediately; players must not
+  // keep playing (or the new taker pass) after the whistle.
+  if (isHumanTeam(g, 0)) {
+    handleHumanTeam(g, 0, input1, dt);
+    if (g.phase !== "playing") return;
+  }
+  if (isHumanTeam(g, 1)) {
+    handleHumanTeam(g, 1, input2, dt);
+    if (g.phase !== "playing") return;
+  }
 
   // Alternate update order each tick so 50/50 tackles have zero team-0 bias
   const flip = (Math.floor(g.time * 60) & 1) === 1;
@@ -2957,6 +2971,7 @@ function stepPlaying(g: Game, input1: InputState, input2: InputState, dt: number
     if (p.sentOff) continue;
     if (isHumanTeam(g, p.team) && p.id === g.ctrl[p.team].controlledId) continue;
     updateAIPlayer(g, p, dt);
+    if (g.phase !== "playing") return;
   }
 
   resolvePlayerCollisions(g);

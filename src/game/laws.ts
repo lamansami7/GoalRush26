@@ -54,26 +54,20 @@ export function offsideLineDepth(g: Game, team: 0 | 1): number {
   return 0;
 }
 
-/** Absolute world x of the offside line, optionally shifted by a tolerance. */
-export function offsideLineX(g: Game, team: 0 | 1, tolerance = 0): number {
-  return CX + ATTACK_DIR(team) * (offsideLineDepth(g, team) + tolerance);
-}
-
 /**
  * Teammates of `kicker` who are in an offside position at the moment the
- * ball is played. Goalkeepers are excluded because this 7-a-side game never
- * sends them forward; sent-off players are excluded as well.
+ * ball is played. Law 11 does not exempt goalkeepers, so they are included;
+ * sent-off players are excluded.
  */
 export function offsidePositionIds(g: Game, kicker: Player): number[] {
   const ids: number[] = [];
-  if (kicker.role === "gk") return ids;
   const dir = ATTACK_DIR(kicker.team);
   const line = offsideLineDepth(g, kicker.team);
   const ballDepth = (g.ball.x - CX) * dir;
   const kickerDepth = (kicker.x - CX) * dir;
   const ballLine = Math.max(ballDepth, kickerDepth);
   for (const p of g.players) {
-    if (p.sentOff || p.team !== kicker.team || p.id === kicker.id || p.role === "gk") continue;
+    if (p.sentOff || p.team !== kicker.team || p.id === kicker.id) continue;
     const depth = (p.x - CX) * dir;
     if (
       depth > OFFSIDE_HALF_MARGIN &&
@@ -97,15 +91,6 @@ export function isOffsideOffence(
     now - pending.time <= OFFSIDE_WINDOW &&
     pending.ids.includes(toucher.id)
   );
-}
-
-/** True when a touched pass from an offside snapshot is no longer pending. */
-export function resolvesOffsideOnTouch(
-  pending: { team: 0 | 1; ids: readonly number[] },
-  toucher: { id: number; team: 0 | 1 },
-): "offside" | "clear" | "none" {
-  if (pending.team !== toucher.team) return "clear";
-  return pending.ids.includes(toucher.id) ? "offside" : "clear";
 }
 
 /** Blocked-view check for a pass lane (distance from opponent to segment). */

@@ -161,3 +161,46 @@ test('peer transport orders start, pause, snapshots and input edges and releases
     else delete globalThis.RTCPeerConnection;
   }
 });
+
+test('peer transport drops oversized and malformed payloads and fails a message flood', () => {
+  const closed = [];
+  const channel = {
+    readyState: 'open', bufferedAmount: 0, send() {},
+    close() { this.readyState = 'closed'; },
+  };
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'RTCPeerConnection');
+  const originalNow = Date.now;
+  Date.now = () => 1_000_000;
+  Object.defineProperty(globalThis, 'RTCPeerConnection', {
+    configurable: true,
+    value: class {
+      createDataChannel() { return channel; }
+      close() { this.closed = true; }
+    },
+  });
+  try {
+    const host = new NetSession('host', 'Home');
+    channel.onopen();
+    let delivered = 0;
+    host.onMsg = () => delivered++;
+    host.onClose = () => closed.push(host.status);
+    const receive = channel.onmessage;
+    receive({ data: 'x'.repeat(250001) });
+    receive({ data: '{not json' });
+    receive({ data: JSON.stringify({ t: 'ping', ts: 1 }) });
+    assert.equal(delivered, 1, 'oversized and malformed payloads are ignored');
+    for (let i = 0; i < 257; i++) receive({ data: JSON.stringify({ t: 'ping', ts: i }) });
+    assert.equal(host.status, 'connected', 'messages up to the limit still arrive');
+    assert.equal(delivered, 258);
+    receive({ data: JSON.stringify({ t: 'ping', ts: 999 }) });
+    assert.equal(host.status, 'error');
+    assert.equal(host.errorReason, 'Peer sent too many network messages');
+    assert.equal(delivered, 258, 'the message over the limit is not delivered');
+    assert.deepEqual(closed, ['error']);
+    assert.equal(host.pc.closed, true);
+  } finally {
+    Date.now = originalNow;
+    if (original) Object.defineProperty(globalThis, 'RTCPeerConnection', original);
+    else delete globalThis.RTCPeerConnection;
+  }
+});
