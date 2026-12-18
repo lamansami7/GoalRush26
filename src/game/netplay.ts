@@ -20,7 +20,7 @@ import type {
   ReplayFrame,
   Toast,
 } from "./config";
-import { clamp, CY, GOAL } from "./config";
+import { clamp, CY, DIFFICULTY, FORMATIONS, GOAL, TEAMS, WEATHER_PRESETS } from "./config";
 import { goalFx, spawnDust, spawnSpark } from "./engine";
 
 const CODE_PREFIX = "GR26B.";
@@ -36,12 +36,17 @@ const RTC_CONFIG: RTCConfiguration = {
 // ----------------------------- messages -----------------------------
 
 export type EdgeKey = "pass" | "thru" | "sw" | "tack" | "skill" | "rel" | "skip";
+export const EDGE_KEYS: readonly EdgeKey[] = ["pass", "thru", "sw", "tack", "skill", "rel", "skip"];
+
+export function isEdgeKey(k: unknown): k is EdgeKey {
+  return typeof k === "string" && (EDGE_KEYS as readonly string[]).includes(k);
+}
 
 export type NetMsg =
   | { t: "hello"; name: string }
-  | { t: "in"; d: [number, number, 0 | 1, 0 | 1] } // mx, my, sprint, shootHeld
+  | { t: "in"; q: number; d: [number, number, 0 | 1, 0 | 1] } // seq, mx, my, sprint, shootHeld
   | { t: "e"; k: EdgeKey }
-  | { t: "snap"; s: Snapshot }
+  | { t: "snap"; q: number; s: Snapshot }
   | { t: "start"; cfg: NetMatchConfig }
   | { t: "pause"; v: boolean }
   | { t: "ping"; ts: number }
@@ -92,7 +97,16 @@ export interface Snapshot {
   gl: GoalRecord[];
   cl: CardRecord[];
   ev: GameEvent[];
-  rep: { i: number; len: number; team: 0 | 1 } | null;
+  cm: Game["cameraMode"];
+  rep: {
+    i: number;
+    len: number;
+    team: 0 | 1;
+    t0: number;
+    t1: number;
+    paused: boolean;
+    speed: number;
+  } | null;
 }
 
 export function buildSnapshot(g: Game, evs: GameEvent[]): Snapshot {
@@ -124,7 +138,15 @@ export function buildSnapshot(g: Game, evs: GameEvent[]): Snapshot {
   }
   const rep =
     g.replay != null && g.goalTeam != null
-      ? { i: r1(g.replay.i), len: g.replay.frames.length, team: g.replay.goalTeam }
+      ? {
+          i: r2(g.replay.i),
+          len: g.replay.frames.length,
+          team: g.replay.goalTeam,
+          t0: r2(g.replay.frames[0]?.time ?? g.time),
+          t1: r2(g.replay.frames[g.replay.frames.length - 1]?.time ?? g.time),
+          paused: g.replay.paused,
+          speed: r2(g.replay.speed),
+        }
       : null;
   return {
     t: r2(g.time),
@@ -156,12 +178,170 @@ export function buildSnapshot(g: Game, evs: GameEvent[]): Snapshot {
     gl: g.goalLog.slice(-8),
     cl: g.cardLog.slice(-8),
     ev: evs,
+    cm: g.cameraMode,
     rep,
   };
 }
 
-/** Apply a host snapshot to the guest's local Game shell (render-only). */
-export function applySnapshot(g: Game, s: Snapshot) {
+// ----------------------------- snapshot validation -----------------------------
+
+const PHASES: readonly Game["phase"][] = ["kickoff", "playing", "goal", "restart", "halftime", "fulltime"];
+const CAMERA_MODES: readonly Game["cameraMode"][] = ["broadcast", "wide", "close", "tactical"];
+const EVENT_TYPES: readonly GameEvent["type"][] = [
+  "kick", "pass", "shoot", "perfectShoot", "whistle", "whistleHalf", "whistleFull", "whistleFoul",
+  "goal", "post", "save", "tackle", "win", "click", "offside", "bounce", "gasp", "card", "skill", "net",
+];
+
+const isFiniteNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+const isTeam = (v: unknown): v is 0 | 1 => v === 0 || v === 1;
+const isNumArray = (v: unknown, minLen: number): v is number[] =>
+  Array.isArray(v) && v.length >= minLen && v.every(isFiniteNum);
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
+
+function isValidToast(v: unknown): v is Toast {
+  if (!isRecord(v)) return false;
+  return (
+    isFiniteNum(v.id) &&
+    typeof v.title === "string" &&
+    typeof v.sub === "string" &&
+    (v.badge === undefined || typeof v.badge === "string") &&
+    (v.kind === "goal" || v.kind === "info" || v.kind === "warn" || v.kind === "good" || v.kind === "yellow" || v.kind === "red") &&
+    isFiniteNum(v.t) &&
+    isFiniteNum(v.dur)
+  );
+}
+
+function isValidGoalRecord(v: unknown): v is GoalRecord {
+  if (!isRecord(v)) return false;
+  return (
+    isTeam(v.team) &&
+    isFiniteNum(v.minute) &&
+    typeof v.scorer === "string" &&
+    isFiniteNum(v.scorerNum) &&
+    (v.assist === undefined || typeof v.assist === "string") &&
+    isFiniteNum(v.speedKmh) &&
+    (v.tag === undefined || typeof v.tag === "string")
+  );
+}
+
+function isValidCardRecord(v: unknown): v is CardRecord {
+  if (!isRecord(v)) return false;
+  return (
+    isTeam(v.team) &&
+    isFiniteNum(v.minute) &&
+    typeof v.player === "string" &&
+    isFiniteNum(v.num) &&
+    (v.color === "yellow" || v.color === "red")
+  );
+}
+
+function isValidEvent(v: unknown): v is GameEvent {
+  if (!isRecord(v)) return false;
+  if (typeof v.type !== "string" || !(EVENT_TYPES as readonly string[]).includes(v.type)) return false;
+  if (v.power !== undefined && !isFiniteNum(v.power)) return false;
+  if (v.dur !== undefined && !isFiniteNum(v.dur)) return false;
+  if (v.x !== undefined && !isFiniteNum(v.x)) return false;
+  if (v.y !== undefined && !isFiniteNum(v.y)) return false;
+  if (v.team !== undefined && !isTeam(v.team)) return false;
+  return true;
+}
+
+/** Strictly verify a host snapshot before any of it touches the guest state. */
+export function validateSnapshot(s: unknown, playerCount = 14): s is Snapshot {
+  if (!isRecord(s)) return false;
+  if (!isFiniteNum(s.t) || s.t < 0 || !isFiniteNum(s.pt) || !isFiniteNum(s.mt) || s.mt < 0) return false;
+  if (typeof s.ph !== "string" || !(PHASES as readonly string[]).includes(s.ph)) return false;
+  if (s.h !== 1 && s.h !== 2) return false;
+  if (!isFiniteNum(s.ss) || !isFiniteNum(s.sd) || !isFiniteNum(s.cg) || !isFiniteNum(s.ce)) return false;
+  if (!isFiniteNum(s.sh) || !isFiniteNum(s.fg) || !isFiniteNum(s.kg)) return false;
+  if (!isTeam(s.kt) || !isTeam(s.fkt)) return false;
+  if (s.gt !== null && !isTeam(s.gt)) return false;
+  if (s.gsid !== null && !isFiniteNum(s.gsid)) return false;
+  if (!isNumArray(s.cam, 3)) return false;
+  if (!isNumArray(s.stats, 24)) return false;
+  if (!isNumArray(s.ball, 8) || (s.ball[7] !== 0 && s.ball[7] !== 1)) return false;
+  if (!Array.isArray(s.pl) || s.pl.length !== playerCount * 20 || !s.pl.every(isFiniteNum)) return false;
+  for (let i = 0; i < playerCount; i++) {
+    const o = i * 20;
+    const flag = s.pl[o + 18];
+    if (flag !== 0 && flag !== 1) return false;
+    if (s.pl[o + 19] < 0 || s.pl[o + 19] > 1) return false;
+  }
+  if (!Array.isArray(s.ctrl) || s.ctrl.length !== 2) return false;
+  if (!s.ctrl.every((v: unknown) => isFiniteNum(v) && Number.isInteger(v) && v >= -1 && v <= playerCount)) return false;
+  if (s.ownerId !== null && !(isFiniteNum(s.ownerId) && Number.isInteger(s.ownerId) && s.ownerId >= 1 && s.ownerId <= playerCount)) return false;
+  if (!Array.isArray(s.charge) || s.charge.length !== 2) return false;
+  if (!s.charge.every((v: unknown) => v === null || (isFiniteNum(v) && v >= 0 && v <= 1))) return false;
+  if (s.nr !== null) {
+    if (!Array.isArray(s.nr) || s.nr.length !== 4 || !isTeam(s.nr[0])) return false;
+    if (!isFiniteNum(s.nr[1]) || !isFiniteNum(s.nr[2]) || !isFiniteNum(s.nr[3])) return false;
+  }
+  if (s.toast !== null && !isValidToast(s.toast)) return false;
+  if (!Array.isArray(s.com) || s.com.length !== 2 || typeof s.com[0] !== "string" || !isFiniteNum(s.com[1])) return false;
+  if (!Array.isArray(s.gl) || s.gl.length > 16 || !s.gl.every(isValidGoalRecord)) return false;
+  if (!Array.isArray(s.cl) || s.cl.length > 16 || !s.cl.every(isValidCardRecord)) return false;
+  if (!Array.isArray(s.ev) || s.ev.length > 64 || !s.ev.every(isValidEvent)) return false;
+  if (typeof s.cm !== "string" || !(CAMERA_MODES as readonly string[]).includes(s.cm)) return false;
+  if (s.rep !== null) {
+    const r = s.rep;
+    if (!isRecord(r)) return false;
+    if (!isFiniteNum(r.i) || r.i < 0 || !isFiniteNum(r.len) || r.len < 1 || r.len > 2000) return false;
+    if (!isTeam(r.team) || !isFiniteNum(r.t0) || !isFiniteNum(r.t1) || !isFiniteNum(r.speed) || r.speed <= 0 || r.speed > 4) return false;
+    if (typeof r.paused !== "boolean") return false;
+  }
+  return true;
+}
+
+/** Reject duplicate or out-of-order sequence numbers. */
+export function acceptSequence(last: number, q: unknown): q is number {
+  return typeof q === "number" && Number.isInteger(q) && q >= 0 && q > last;
+}
+
+/** Build a replay frame from the live render state. */
+export function frameFromGame(g: Game): ReplayFrame {
+  const b = g.ball;
+  return {
+    players: g.players.map((p) => ({
+      x: p.x, y: p.y, fx: p.fx, fy: p.fy, anim: p.anim,
+      slideT: p.slideT, slideDx: p.slideDx, slideDy: p.slideDy,
+      diveT: p.diveT, diveDx: p.diveDx, diveDy: p.diveDy,
+      kickAnim: p.kickAnim, jumpZ: p.jumpZ, skillT: p.skillT, stunT: p.stunT,
+      celebrateT: p.celebrateT, moveBlend: p.moveBlend, sentOff: p.sentOff,
+    })),
+    ball: { x: b.x, y: b.y, z: b.z, rot: b.rot, vx: b.vx, vy: b.vy, vz: b.vz, perfectShot: b.perfectShot },
+    netAmp: g.netRipple ? g.netRipple.amp : 0,
+    netTeam: g.netRipple ? g.netRipple.team : null,
+    netY: g.netRipple ? g.netRipple.impactY : CY,
+    time: g.time,
+  };
+}
+
+/** Rolling guest-side replay history recorded from validated host snapshots. */
+export interface GuestReplaySample {
+  t: number;
+  frame: ReplayFrame;
+}
+export const GUEST_REPLAY_HISTORY = 160;
+
+export function pushGuestReplaySample(history: GuestReplaySample[], g: Game): void {
+  history.push({ t: g.time, frame: frameFromGame(g) });
+  if (history.length > GUEST_REPLAY_HISTORY) history.shift();
+}
+
+/** Pick recorded snapshots inside the host's replay window. */
+export function replayFromHistory(history: GuestReplaySample[], rep: NonNullable<Snapshot["rep"]>): ReplayFrame[] {
+  const lo = Math.min(rep.t0, rep.t1) - 0.06;
+  const hi = Math.max(rep.t0, rep.t1) + 0.06;
+  const frames: ReplayFrame[] = [];
+  for (const h of history) {
+    if (h.t >= lo && h.t <= hi) frames.push(h.frame);
+  }
+  return frames;
+}
+
+/** Apply a validated host snapshot to the guest's local Game shell (render-only). Returns false and changes nothing if invalid. */
+export function applySnapshot(g: Game, s: Snapshot, history?: GuestReplaySample[]): boolean {
+  if (!validateSnapshot(s, g.players.length)) return false;
   g.time = s.t;
   g.phase = s.ph;
   g.phaseTime = s.pt;
@@ -181,6 +361,7 @@ export function applySnapshot(g: Game, s: Snapshot) {
   g.shake = s.sh;
   g.flashGoal = s.fg;
   g.kickGrace = s.kg;
+  g.cameraMode = s.cm;
   g.lastSecond = -2; // keep clock derived from snapshot
 
   const st = g.stats;
@@ -255,27 +436,33 @@ export function applySnapshot(g: Game, s: Snapshot) {
   g.cardLog = s.cl;
   g.restart = null;
 
-  // Replay: guest shows the frozen live frame inside letterbox
+  // Replay: rebuild the guest replay from validated snapshots recorded over
+  // the host's replay window, then follow the host cursor and pause state.
+  if (history && !s.rep) pushGuestReplaySample(history, g);
   if (s.rep) {
-    const frame: ReplayFrame = {
-      players: g.players.map((p) => ({
-        x: p.x, y: p.y, fx: p.fx, fy: p.fy, anim: p.anim,
-        slideT: p.slideT, slideDx: p.slideDx, slideDy: p.slideDy,
-        diveT: p.diveT, diveDx: p.diveDx, diveDy: p.diveDy,
-        kickAnim: p.kickAnim, jumpZ: p.jumpZ, skillT: p.skillT, stunT: p.stunT,
-        celebrateT: p.celebrateT, moveBlend: p.moveBlend, sentOff: p.sentOff,
-      })),
-      ball: { x: b.x, y: b.y, z: b.z, rot: b.rot, vx: b.vx, vy: b.vy, vz: b.vz, perfectShot: b.perfectShot },
-      netAmp: g.netRipple ? g.netRipple.amp : 0,
-      netTeam: g.netRipple ? g.netRipple.team : null,
-      netY: g.netRipple ? g.netRipple.impactY : CY,
+    const rp = s.rep;
+    let frames = g.replay ? g.replay.frames : [];
+    if (frames.length < 2) {
+      frames = history ? replayFromHistory(history, rp) : [];
+      if (frames.length < 2) {
+        const frame = frameFromGame(g);
+        frames = [frame, frame];
+      }
+    }
+    const prog = rp.len > 1 ? clamp(rp.i / (rp.len - 1), 0, 1) : 0;
+    g.replay = {
+      frames,
+      i: prog * (frames.length - 1),
+      speed: rp.speed,
+      goalTeam: rp.team,
+      paused: rp.paused,
     };
-    g.replay = { frames: [frame, frame], i: clamp(s.rep.i, 0, 0.9), speed: 0.4, goalTeam: s.rep.team, paused: false };
   } else {
     g.replay = null;
   }
 
   g.uiVersion++;
+  return true;
 }
 
 /** Guest-side FX reactions to host events (particles only; audio is drained separately). */
@@ -299,14 +486,21 @@ export function packInput(i: InputState): [number, number, 0 | 1, 0 | 1] {
   return [r2(i.mx), r2(i.my), i.sprint ? 1 : 0, i.shootHeld ? 1 : 0];
 }
 
-export function applyHeldInput(i: InputState, d: [number, number, 0 | 1, 0 | 1]) {
-  i.mx = d[0];
-  i.my = d[1];
-  i.sprint = d[2] === 1;
-  i.shootHeld = d[3] === 1;
+/** Validate and apply an untrusted held-input payload. Returns false if rejected. */
+export function applyHeldInput(i: InputState, d: unknown): boolean {
+  if (!Array.isArray(d) || d.length !== 4) return false;
+  const [mx, my, sprint, shootHeld] = d as unknown[];
+  if (!isFiniteNum(mx) || !isFiniteNum(my)) return false;
+  if ((sprint !== 0 && sprint !== 1) || (shootHeld !== 0 && shootHeld !== 1)) return false;
+  i.mx = clamp(mx, -1, 1);
+  i.my = clamp(my, -1, 1);
+  i.sprint = sprint === 1;
+  i.shootHeld = shootHeld === 1;
+  return true;
 }
 
-export function applyEdge(i: InputState, k: EdgeKey) {
+export function applyEdge(i: InputState, k: unknown): boolean {
+  if (!isEdgeKey(k)) return false;
   switch (k) {
     case "pass":
       i.passQueued = true;
@@ -332,6 +526,27 @@ export function applyEdge(i: InputState, k: EdgeKey) {
       i.skipQueued = true;
       break;
   }
+  return true;
+}
+
+/** Validate a match config received in a host "start" message. */
+export function sanitizeNetConfig(raw: unknown): NetMatchConfig | null {
+  if (!isRecord(raw)) return null;
+  const { home, away, difficulty, minutes, weather, formation } = raw;
+  if (!isFiniteNum(home) || !Number.isInteger(home) || home < 0 || home >= TEAMS.length) return null;
+  if (!isFiniteNum(away) || !Number.isInteger(away) || away < 0 || away >= TEAMS.length) return null;
+  if (typeof difficulty !== "string" || !(difficulty in DIFFICULTY)) return null;
+  if (!isFiniteNum(minutes) || minutes < 1 || minutes > 20) return null;
+  if (typeof weather !== "string" || !(weather in WEATHER_PRESETS)) return null;
+  if (typeof formation !== "string" || !(formation in FORMATIONS)) return null;
+  return {
+    home,
+    away,
+    difficulty: difficulty as NetMatchConfig["difficulty"],
+    minutes,
+    weather: weather as NetMatchConfig["weather"],
+    formation: formation as NetMatchConfig["formation"],
+  };
 }
 
 // ----------------------------- WebRTC session -----------------------------
@@ -363,7 +578,16 @@ function decode(code: string): { s: RTCSessionDescriptionInit; n?: string } {
   const body = raw.slice(CODE_PREFIX.length);
   const json = decompressFromEncodedURIComponent(body);
   if (!json) throw new Error("That code could not be read. Check it was copied completely.");
-  return JSON.parse(json);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    throw new Error("That code could not be read. Check it was copied completely.");
+  }
+  if (!isRecord(parsed) || !isRecord(parsed.s) || typeof parsed.s.type !== "string" || typeof parsed.s.sdp !== "string") {
+    throw new Error("That invite code is not valid for this game.");
+  }
+  return parsed as { s: RTCSessionDescriptionInit; n?: string };
 }
 
 export class NetSession {
@@ -378,6 +602,8 @@ export class NetSession {
   onClose: () => void = () => {};
   onMsg: (m: NetMsg) => void = () => {};
   private sendQueue: string[] = [];
+  private winStart = 0;
+  private winCount = 0;
 
   constructor(role: NetRole, myName: string) {
     this.role = role;
@@ -423,9 +649,27 @@ export class NetSession {
     };
     dc.onmessage = (ev) => {
       if (this.status !== "connected" || this.dc !== dc) return;
+      // Flood guard: normal play uses < 60 messages/s per side.
+      const now = Date.now();
+      if (now - this.winStart > 1000) {
+        this.winStart = now;
+        this.winCount = 0;
+      }
+      this.winCount++;
+      if (this.winCount > 260) {
+        this.fail("Peer sent too many network messages");
+        return;
+      }
+      let raw: string;
+      try {
+        raw = typeof ev.data === "string" ? ev.data : new TextDecoder().decode(ev.data);
+      } catch {
+        return;
+      }
+      if (raw.length > 250000) return; // oversized payload — ignore
       let m: NetMsg;
       try {
-        m = JSON.parse(typeof ev.data === "string" ? ev.data : new TextDecoder().decode(ev.data)) as NetMsg;
+        m = JSON.parse(raw) as NetMsg;
       } catch {
         return; // malformed payload — ignore
       }

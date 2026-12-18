@@ -74,12 +74,16 @@ import {
   EdgeKey,
   NetMatchConfig,
   NetSession,
+  acceptSequence,
   applyEdge,
   applyGuestFx,
   applyHeldInput,
   applySnapshot,
   buildSnapshot,
+  isEdgeKey,
   packInput,
+  sanitizeNetConfig,
+  type GuestReplaySample,
 } from "../game/netplay";
 import {
   FriendProfile,
@@ -458,8 +462,14 @@ export default function SoccerGame({ storageScope, accountActions, cloudTrophies
   const snapAccRef = useRef(0);
   const guestSendAccRef = useRef(0);
   const prevPhaseRef = useRef<string>("");
+  // Sequence numbers reject duplicated or reordered inputs/snapshots.
+  const netOutSeqRef = useRef(0);
+  const netInSeqRef = useRef(0);
+  const netSnapSeqRef = useRef(0);
+  const guestReplayHistoryRef = useRef<GuestReplaySample[]>([]);
   const [netInfo, setNetInfo] = useState<{ isHost: boolean; peerName: string } | null>(null);
   const [netPing, setNetPing] = useState<number | null>(null);
+  const [netNotice, setNetNotice] = useState<string | null>(null);
 
   const [detectedTouch, setDetectedTouch] = useState(false);
   // Interface preferences: reduced motion, screen shake and the touch-control override
@@ -675,8 +685,8 @@ export default function SoccerGame({ storageScope, accountActions, cloudTrophies
         if (e.code === "Digit1") setTeamMentality(g, 0, "defensive");
         else if (e.code === "Digit2") setTeamMentality(g, 0, "balanced");
         else if (e.code === "Digit3") setTeamMentality(g, 0, "attacking");
-        else if (e.code === "KeyV") toggleCameraMode(g);
-        else if (e.code === "KeyR" && g.replay) toggleReplayPause(g);
+        else if (e.code === "KeyV" && netRef.current?.role !== "guest") toggleCameraMode(g);
+        else if (e.code === "KeyR" && g.replay && netRef.current?.role !== "guest") toggleReplayPause(g);
       }
 
       if (twoP) {
@@ -970,7 +980,7 @@ export default function SoccerGame({ storageScope, accountActions, cloudTrophies
         snapAccRef.current += dt;
         if (snapAccRef.current >= 1 / 20) {
           snapAccRef.current %= 1 / 20;
-          if (np!.send({ t: "snap", s: buildSnapshot(g, evOutboxRef.current) })) {
+          if (np!.send({ t: "snap", q: ++netOutSeqRef.current, s: buildSnapshot(g, evOutboxRef.current) })) {
             netSentCountRef.current++;
             evOutboxRef.current = [];
           }
@@ -980,7 +990,7 @@ export default function SoccerGame({ storageScope, accountActions, cloudTrophies
         guestSendAccRef.current += dt;
         if (guestSendAccRef.current >= 0.04) {
           guestSendAccRef.current = 0;
-          const sentHeld = np!.send({ t: "in", d: packInput(input1Ref.current) });
+          const sentHeld = np!.send({ t: "in", q: ++netOutSeqRef.current, d: packInput(input1Ref.current) });
           const i = input1Ref.current;
           const edgeMap: [boolean, EdgeKey, () => void][] = [
             [i.passQueued, "pass", () => (i.passQueued = false)],
@@ -1181,32 +1191,46 @@ export default function SoccerGame({ storageScope, accountActions, cloudTrophies
       session.onMsg = (m) => {
         if (netRef.current !== session || screenRef.current !== "match") return;
         if (isHost) {
-          if (m.t === "in" && !pausedRef.current) applyHeldInput(netPeerInputRef.current, m.d);
-          else if (m.t === "e" && !pausedRef.current) applyEdge(netPeerInputRef.current, m.k);
-          else if (m.t === "ping") session.send({ t: "pong", ts: m.ts });
-          else if (m.t === "bye") quitToMenuRef.current?.();
+          if (m.t === "in") {
+            if (pausedRef.current) return;
+            if (!acceptSequence(netInSeqRef.current, m.q)) return;
+            if (applyHeldInput(netPeerInputRef.current, m.d)) netInSeqRef.current = m.q;
+          } else if (m.t === "e") {
+            if (!pausedRef.current && isEdgeKey(m.k)) applyEdge(netPeerInputRef.current, m.k);
+          } else if (m.t === "ping" && typeof m.ts === "number") {
+            session.send({ t: "pong", ts: m.ts });
+          } else if (m.t === "bye") {
+            setNetNotice(`${session.peerName} left the match.`);
+            quitToMenuRef.current?.();
+          }
         } else {
           if (m.t === "snap") {
+            if (!acceptSequence(netSnapSeqRef.current, m.q)) return;
             const g = gameRef.current;
+            if (!g) return;
+            if (!applySnapshot(g, m.s, guestReplayHistoryRef.current)) return;
+            netSnapSeqRef.current = m.q;
             netSnapCountRef.current++;
-            if (g) {
-              applySnapshot(g, m.s);
-              applyGuestFx(g, m.s.ev);
-              drainEvents(m.s.ev, g);
-            }
+            applyGuestFx(g, m.s.ev);
+            drainEvents(m.s.ev, g);
           } else if (m.t === "start") {
-            launchNetGuestGameRef.current?.(m.cfg, session);
-          } else if (m.t === "pause") {
+            const cfg = sanitizeNetConfig(m.cfg);
+            if (cfg) launchNetGuestGameRef.current?.(cfg, session);
+          } else if (m.t === "pause" && typeof m.v === "boolean") {
             setPausedBoth(m.v);
-          } else if (m.t === "pong") {
+          } else if (m.t === "pong" && typeof m.ts === "number") {
             setNetPing(Math.max(1, Date.now() - m.ts));
           } else if (m.t === "bye") {
+            setNetNotice(`${session.peerName} left the match.`);
             quitToMenuRef.current?.();
           }
         }
       };
       session.onClose = () => {
-        if (netRef.current === session && screenRef.current === "match") quitToMenuRef.current?.();
+        if (netRef.current === session && screenRef.current === "match") {
+          setNetNotice(session.errorReason || "Connection lost. Returning to the menu.");
+          quitToMenuRef.current?.();
+        }
       };
     },
     [drainEvents, setPausedBoth],
@@ -1236,6 +1260,9 @@ export default function SoccerGame({ storageScope, accountActions, cloudTrophies
       input1Ref.current = createInput();
       joyRef.current = { active: false, x: 0, y: 0 };
       lastUiRef.current = -1;
+      netOutSeqRef.current = 0;
+      netSnapSeqRef.current = 0;
+      guestReplayHistoryRef.current = [];
       setPausedBoth(false);
       setNetInfo({ isHost: false, peerName: session.peerName });
       setHud(buildHud(g));
@@ -1281,6 +1308,9 @@ export default function SoccerGame({ storageScope, accountActions, cloudTrophies
         lastUiRef.current = -1;
         evOutboxRef.current = [];
         snapAccRef.current = 0;
+        netOutSeqRef.current = 0;
+        netInSeqRef.current = 0;
+        guestReplayHistoryRef.current = [];
         setPausedBoth(false);
         setHud(buildHud(g));
         setScreen("match");
@@ -1301,6 +1331,10 @@ export default function SoccerGame({ storageScope, accountActions, cloudTrophies
       netRef.current = null;
     }
     netPeerInputRef.current = createInput();
+    netOutSeqRef.current = 0;
+    netInSeqRef.current = 0;
+    netSnapSeqRef.current = 0;
+    guestReplayHistoryRef.current = [];
     setNetInfo(null);
     setNetPing(null);
   }, []);
@@ -1352,6 +1386,9 @@ export default function SoccerGame({ storageScope, accountActions, cloudTrophies
     lastUiRef.current = -1;
     evOutboxRef.current = [];
     snapAccRef.current = 0;
+    netOutSeqRef.current = 0;
+    netInSeqRef.current = 0;
+    guestReplayHistoryRef.current = [];
     setPausedBoth(false);
     setHud(buildHud(g));
   }, [netMatchCfg, setPausedBoth]);
@@ -1550,6 +1587,12 @@ export default function SoccerGame({ storageScope, accountActions, cloudTrophies
     return () => clearInterval(iv);
   }, [netInfo]);
 
+  useEffect(() => {
+    if (!netNotice) return;
+    const t = window.setTimeout(() => setNetNotice(null), 8000);
+    return () => window.clearTimeout(t);
+  }, [netNotice]);
+
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (screen === "penalties" && penRef.current && stageRef.current) {
       const rect = stageRef.current.getBoundingClientRect();
@@ -1597,6 +1640,21 @@ export default function SoccerGame({ storageScope, accountActions, cloudTrophies
   return (
     <div ref={stageRef} className="game-stage select-none">
       <canvas ref={canvasRef} onPointerDown={handleCanvasPointerDown} className="game-canvas" aria-label="Football pitch" />
+      {netNotice && (
+        <div
+          role="status"
+          className="absolute left-1/2 top-4 z-[85] flex -translate-x-1/2 items-center gap-3 rounded-2xl border border-amber-300/40 bg-slate-950/95 px-4 py-2.5 text-xs font-bold text-amber-100 shadow-2xl backdrop-blur-md"
+        >
+          <span>{netNotice}</span>
+          <button
+            type="button"
+            onClick={() => setNetNotice(null)}
+            className="rounded-lg border border-white/20 px-2 py-1 text-[10px] font-black tracking-wider text-white hover:bg-white/10"
+          >
+            CLOSE
+          </button>
+        </div>
+      )}
       {renderFailed && (
         <div role="alert" className="absolute inset-0 z-[90] grid place-content-center gap-4 bg-[#04130b] p-4 text-center">
           <p>The browser could not draw the pitch. Reload to try again.</p>
@@ -1698,7 +1756,7 @@ export default function SoccerGame({ storageScope, accountActions, cloudTrophies
                     {netPing != null && <span className="text-white/60">{netPing}ms</span>}
                   </span>
                 )}
-                {!hud.twoPlayer && (
+                {!(netInfo && !netInfo.isHost) && (
                   <button
                     type="button"
                     onClick={() => gameRef.current && toggleCameraMode(gameRef.current)}
@@ -1792,7 +1850,7 @@ export default function SoccerGame({ storageScope, accountActions, cloudTrophies
           {/* Skip Replay button (bottom-right inside letterbox) */}
           {hud.inReplay && (
             <div className="absolute bottom-3 right-4 z-30 flex items-center gap-2">
-              {!netInfo && (
+              {(!netInfo || netInfo.isHost) && (
               <button
                 type="button"
                 onClick={() => gameRef.current && toggleReplayPause(gameRef.current)}
@@ -1803,7 +1861,11 @@ export default function SoccerGame({ storageScope, accountActions, cloudTrophies
               )}
               <button
                 type="button"
-                onClick={() => gameRef.current && skipReplay(gameRef.current)}
+                onClick={() => {
+                  const session = netRef.current;
+                  if (session && session.role === "guest") session.send({ t: "e", k: "skip" });
+                  else if (gameRef.current) skipReplay(gameRef.current);
+                }}
                 className="rounded-full border border-yellow-300/40 bg-slate-950/80 px-4 py-1.5 text-[11px] font-black tracking-[0.2em] text-yellow-300 backdrop-blur-sm transition hover:bg-yellow-400/20"
               >
                 EXIT REPLAY · SPACE
